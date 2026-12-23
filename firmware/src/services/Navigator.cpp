@@ -31,6 +31,9 @@ uint32_t s_lastMs = 0, s_rev = 1;
 float s_kmh = 0;                               // smoothed speed for the ETA
 Event s_event = Event::None;
 
+// A route whose track is still being read from the card (background): started by update() once it is there
+struct { bool on = false; String base, title; bool rev = false, autoDir = false; } s_pend;
+
 void clearStatus() {
   s_st = {};
   s_st.mode = s_mode;
@@ -74,7 +77,7 @@ bool loadRoute(const String &base) {
   if (!s_lat) return false;
   s_lon = s_lat + Navigator::MAX_ROUTE;
   s_cum = s_lon + Navigator::MAX_ROUTE;
-  s_n = TripRecorder::track(base, s_lat, s_lon, Navigator::MAX_ROUTE);
+  s_n = TripRecorder::track(base, s_lat, s_lon, Navigator::MAX_ROUTE);   // read already: from memory
   if (s_n < 2) { freeRoute(); return false; }
   return true;
 }
@@ -143,11 +146,12 @@ void Navigator::begin() {
   } else if (v[0] == 'R') {
     follow(v.substring(a + 1, b), v.substring(b + 1).c_str(), v[2] == '1', false);
   }
-  Serial.printf("[NAV] resumed: %s '%s'\n", modeName(), s_name);
+  Serial.printf("[NAV] resumed: %s '%s'\n", s_pend.on ? "route" : modeName(), s_pend.on ? s_pend.title.c_str() : s_name);
 }
 
 bool Navigator::goTo(const char *name, double lat, double lon) {
   if (fabs(lat) > 90 || fabs(lon) > 180 || (lat == 0 && lon == 0)) return false;
+  s_pend.on = false;
   freeRoute();
   s_mode = Mode::Place;
   strlcpy(s_name, name && *name ? name : "Destination", sizeof(s_name));
@@ -161,7 +165,17 @@ bool Navigator::goTo(const char *name, double lat, double lon) {
   return true;
 }
 
-bool Navigator::follow(const String &base, const char *title, bool forceReverse, bool autoDirection) {
+bool Navigator::follow(const String &base, const char *title, bool forceReverse, bool autoDirection, bool wait) {
+  s_pend.on = false;
+  const float *la, *lo;
+  if (!wait && TripRecorder::trackAsync(base.c_str(), &la, &lo) < 0) {
+    s_pend.on = true;
+    s_pend.base = base;
+    s_pend.title = title ? title : "";
+    s_pend.rev = forceReverse;
+    s_pend.autoDir = autoDirection;
+    return true;
+  }
   if (!loadRoute(base)) return false;
   bool rev = forceReverse;
   if (autoDirection && !forceReverse) {                    // standing nearer to the trip's end: take me back
@@ -198,6 +212,7 @@ void Navigator::reverse() {
 }
 
 void Navigator::stop() {
+  s_pend.on = false;
   freeRoute();
   s_mode = Mode::None;
   s_name[0] = 0;
@@ -210,6 +225,13 @@ void Navigator::stop() {
 }
 
 void Navigator::update() {
+  if (s_pend.on) {
+    const float *la, *lo;
+    if (TripRecorder::trackAsync(s_pend.base.c_str(), &la, &lo) >= 0) {
+      const String base = s_pend.base, title = s_pend.title;
+      if (!follow(base, title.c_str(), s_pend.rev, s_pend.autoDir)) Serial.printf("[NAV] no track in %s\n", base.c_str());
+    }
+  }
   if (s_mode == Mode::None || (s_lastMs && millis() - s_lastMs < PERIOD_MS)) return;
   s_lastMs = millis();
   const GpsData d = Location::snapshot();

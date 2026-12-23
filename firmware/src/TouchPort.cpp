@@ -12,6 +12,7 @@ namespace {
 constexpr int SCREEN_W = 800, SCREEN_H = 480;
 constexpr uint8_t GT911_ADDR = 0x5D;
 constexpr int QUEUE_LEN = 32;
+constexpr uint32_t DEAD_POLLS = 200;         // failed reads in a row before the controller is reset
 
 TAMC_GT911 s_gt(TOUCH_SDA_PIN, TOUCH_SCL_PIN, (uint8_t)TOUCH_INT_PIN, (uint8_t)TOUCH_RST_PIN,
                 TOUCH_RAW_W, TOUCH_RAW_H);
@@ -66,7 +67,7 @@ int16_t mapY(int ry) { return constrain((int)((long)ry * (SCREEN_H - 1) / TOUCH_
 void touchTask(void *) {
   bool pressed = false;
   int16_t lastX = 0, lastY = 0;
-  uint32_t silentPolls = 0;
+  uint32_t silentPolls = 0, deadPolls = 0;
   TickType_t wake = xTaskGetTickCount();
 
   for (;;) {
@@ -98,6 +99,20 @@ void touchTask(void *) {
     if (!ok) s_stats.i2cErrors++;
     if (dt > s_stats.pollUsMax) s_stats.pollUsMax = dt;
     portEXIT_CRITICAL(&s_mux);
+
+    // No answer at all for ~1 s (a disturbance on the I2C lines, a hung controller): reset it, again every 5 s
+    deadPolls = ok ? 0 : deadPolls + 1;
+    if (deadPolls == DEAD_POLLS) {
+      Wire.end();
+      Wire.setBufferSize(256);
+      Wire.begin(TOUCH_SDA_PIN, TOUCH_SCL_PIN);
+      Wire.setClock(TOUCH_I2C_HZ);
+      s_gt.begin();
+      portENTER_CRITICAL(&s_mux);
+      s_stats.resets++;
+      portEXIT_CRITICAL(&s_mux);
+      wake = xTaskGetTickCount();
+    } else if (deadPolls > DEAD_POLLS * 5) deadPolls = 0;
 
     if (!report) {
       // While a finger is down the GT911 reports every 10 ms. A long silence means a
@@ -188,6 +203,7 @@ void fold(TouchPort::Stats &t, const TouchPort::Stats &w) {
   t.i2cErrors += w.i2cErrors;
   t.overflows += w.overflows;
   t.stuckReleases += w.stuckReleases;
+  t.resets += w.resets;
   if (w.pollUsMax > t.pollUsMax) t.pollUsMax = w.pollUsMax;
   if (w.queueMax > t.queueMax) t.queueMax = w.queueMax;
 }

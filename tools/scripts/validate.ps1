@@ -201,7 +201,8 @@ try {
       [void](Invoke-Nav "trip start" 2)
       Wait-Nav $(if ($baseline0 -and $baseline0.replay_wait_s) { $baseline0.replay_wait_s } else { 32 })
       [void](Invoke-Nav "trip stop" 3)
-      $l = Invoke-Nav "trip list" 3
+      $l = Invoke-Nav "trip list" 2                # read in the background: ask again while it is still loading
+      for ($k = 0; $k -lt 8 -and $l -match "still loading"; $k++) { Wait-Nav 1; $l = Invoke-Nav "trip list" 1 }
       [void](Invoke-Nav "gps live" 1)
       $first = [regex]::Match($l, "\[TRIP\] (\S+)\s+.*?([\d.]+) km\s+(\d+) s.*?(\d+) points")
       $ok = $first.Success -and [int]$first.Groups[4].Value -gt 0

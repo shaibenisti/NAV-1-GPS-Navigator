@@ -102,6 +102,9 @@ private:
   void parseGsv(const char *sentence, int c);
   void parseGsa(const char *sentence);
   GpsSat _sats[GNSS_COUNT][MAX_SATS] = {}, _build[GNSS_COUNT][MAX_SATS] = {};
+  uint32_t _gsvMs[GNSS_COUNT] = {};           // last complete table; older than GSV_MAX_AGE_MS = nothing in view any more
+  static constexpr uint32_t GSV_MAX_AGE_MS = 5000;
+  bool gsvFresh(int c) const { return millis() - _gsvMs[c] < GSV_MAX_AGE_MS; }
   int _satCount[GNSS_COUNT] = {}, _buildCount[GNSS_COUNT] = {};
   uint8_t _usedPrn[24] = {}, _usedGnss[24] = {};
   uint32_t _usedMs[24] = {};

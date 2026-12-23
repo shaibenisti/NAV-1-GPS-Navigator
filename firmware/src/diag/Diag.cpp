@@ -7,6 +7,7 @@
 #include "Health.h"
 #include "GpsReplay.h"
 #include "../services/TripRecorder.h"
+#include "../services/MapRender.h"
 #include "../GpsLink.h"
 #include "../GpsParser.h"
 #include "../SdLog.h"
@@ -204,6 +205,11 @@ void printRefills(Print &o, const RgbPanel::RefillStats &r) {
   o.printf("  screen refills: %u frames, typical %.2f ms after vsync; late by >=0.3 ms %u, >=0.6 ms %u, >=1.0 ms %u, worst +%.2f ms\n",
            (unsigned)r.frames, r.typicalUs / 1000.0f, (unsigned)r.late300, (unsigned)r.late600, (unsigned)r.late1000,
            r.worstLateUs / 1000.0f);
+  const RgbPanel::StripStats s = RgbPanel::stripStats();
+  if (s.refills)
+    o.printf("  strips: %lu refilled, %lu shown with old rows (smear), %lu tight, %lu slips; copy avg %lu us, max %lu us of %lu us\n",
+             (unsigned long)s.refills, (unsigned long)s.stale, (unsigned long)s.tight, (unsigned long)s.slips, (unsigned long)(s.usSum / s.refills),
+             (unsigned long)s.usMax, (unsigned long)s.stripUs);
 }
 
 void printTime(Print &o) {
@@ -703,10 +709,10 @@ bool Diag::command(const char *line, Print &o) {
       if (!base.startsWith("/")) {                     // a trip name (trip list), else a base path
         TripRecorder::Summary *trips = new TripRecorder::Summary[20];
         const int n = TripRecorder::list(trips, 20);
-        for (int i = 0; i < n; i++) if (trips[i].name == base) { base = trips[i].base; title = trips[i].title; }
+        for (int i = 0; i < n; i++) if (base == trips[i].name) { base = trips[i].base; title = trips[i].title; break; }
         delete[] trips;
       }
-      const bool ok = Navigator::follow(base, title.c_str(), dir == "back", dir != "forward" && dir != "back");
+      const bool ok = Navigator::follow(base, title.c_str(), dir == "back", dir != "forward" && dir != "back", true);
       o.printf("[NAV] follow %s: %s\n", base.c_str(), ok ? "ok" : "no track (a name from 'trip list' or a base path)");
     } else if (sub == "reverse") {
       Navigator::reverse();
@@ -734,9 +740,9 @@ bool Diag::command(const char *line, Print &o) {
       TripRecorder::Summary *trips = new TripRecorder::Summary[10];   // only while listing
       const int n = TripRecorder::list(trips, 10);
       for (int i = 0; i < n; i++)
-        o.printf("[TRIP] %s  %s  %.3f km  %lu s  max %.1f km/h  %lu points\n", trips[i].name.c_str(), trips[i].title.c_str(),
+        o.printf("[TRIP] %s  %s  %.3f km  %lu s  max %.1f km/h  %lu points\n", trips[i].name, trips[i].title,
                  trips[i].distanceKm, (unsigned long)trips[i].durationS, trips[i].maxKmh, (unsigned long)trips[i].points);
-      o.printf("[TRIP] list end (%d)\n", n);
+      o.printf("[TRIP] list end (%d)%s\n", n, TripRecorder::loading() ? ", still loading" : "");
       delete[] trips;
     } else {
       if (TripRecorder::recording())
@@ -816,6 +822,8 @@ bool Diag::command(const char *line, Print &o) {
       s_sd->fsInfo(path.c_str(), o);
     } else if (sub == "sector") {         // sd sector <n>: raw read of one card sector (read-only)
       s_sd->rawSector(strtoul(path.c_str(), nullptr, 10), o);
+    } else if (sub == "remount") {        // the recovery after a card failure, on demand
+      s_sd->requestRemount();
     } else if (sub == "df") {
       uint64_t total = 0, free = 0;
       const uint32_t t0 = millis();
@@ -855,7 +863,11 @@ bool Diag::command(const char *line, Print &o) {
     return true;
   }
   if (cmd == "refills") {               // screen refill timing since the last call ("refills" = read + restart)
+    const String a = nextArg(p);
+    if (a == "preload") { RgbPanel::setPreload(nextArg(p).toInt() != 0); return true; }
+    if (a == "yield") { MapRender::setYield(nextArg(p).toInt() != 0); return true; }
     printRefills(o, RgbPanel::refillStats(true));
+    RgbPanel::stripStats(true);
     return true;
   }
   if (cmd == "fbdiff") {                // are both framebuffers the same picture? (idle: they must be)

@@ -52,6 +52,73 @@ bool IRAM_ATTR onFrameDone(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event
   return false;
 }
 
+#if LCD_BOUNCE_LINES > 0
+// ---- Own refill (bounce mode) ----------------------------------------------------------------
+// The panel's DMA alternates between two strips of LCD_BOUNCE_LINES rows; when it leaves one, that strip is refilled with
+// rows further down, and there is one strip time for it. A refill that has not begun when the DMA comes back shows the
+// OLD rows at the start of a line: stripes that dance over the part of the picture near the panel's x = 0 (the bottom of
+// the portrait screen). esp_lcd picks the strip to fill by counting the DMA's end interrupts and never resets that count
+// (IDF 5.5.4, restart-in-vsync): after ONE refill that took longer than a strip two interrupts merge, the count is off by
+// one, and from then on it always fills the strip being shown - the stripes stay until the next slip. So the strip follows
+// from the position here, and a slip is repaired within the frame. esp_lcd's own refill told us about one strip per frame only, so nearly all of them went unseen
+// (photo 2026-12-23). Here every refill is checked: where is the DMA when it begins, and when it ends?
+constexpr int STRIP_PX = LCD_BOUNCE_LINES * RgbPanel::WIDTH;
+constexpr uint32_t STRIP_US = LCD_BOUNCE_LINES * 820 / (LCD_PCLK_HZ / 1000000);
+uint16_t *volatile s_next = nullptr, *volatile s_cur = nullptr;
+volatile bool s_busy = false;
+SemaphoreHandle_t s_switched = nullptr;
+RgbPanel::StripStats s_strip = {};
+bool s_preload = true;
+
+// How far into this strip the DMA is (start of its current ~4 KB piece, bytes), -1 = it reads the other one.
+int IRAM_ATTR dmaIn(const void *buf) {
+  if (s_gdma < 0) return -1;
+  const uint32_t *d = (const uint32_t *)GDMA.channel[s_gdma].out.dscr;
+  if ((uintptr_t)d < 0x3FC80000u || (uintptr_t)d >= 0x3FD00000u) return -1;
+  const int at = (int)(d[1] - (uintptr_t)buf);
+  return at >= 0 && at < STRIP_PX * 2 ? at : -1;
+}
+
+constexpr int N_STRIPS = RgbPanel::HEIGHT / LCD_BOUNCE_LINES;
+static_assert(LCD_BOUNCE_LINES == 0 || N_STRIPS % 2 == 0, "strip k must always sit in buffer k & 1");
+void *s_buf[2] = {};                                   // the two strips; the DMA starts every frame in [0]
+int s_slip = 0;                                        // merged interrupts in this frame
+
+bool IRAM_ATTR onRefill(esp_lcd_panel_handle_t, void *buf, int pos, int bytes, void *) {
+  if (!s_buf[0]) s_buf[0] = buf;                       // the driver fills 0, then 1, before it starts the panel
+  else if (!s_buf[1] && buf != s_buf[0]) s_buf[1] = buf;
+  const uint32_t t0 = (uint32_t)esp_timer_get_time();
+  BaseType_t woken = pdFALSE;
+  s_busy = true;                                       // the map renderer leaves the bus alone meanwhile
+  if (pos == 0 && s_cur != s_next) { s_cur = s_next; xSemaphoreGiveFromISR(s_switched, &woken); }
+  const bool body = pos >= 2 * STRIP_PX;               // the first two are filled while the scan is between frames
+  int strip = pos / STRIP_PX;
+  if (!body) s_slip = 0;
+  else if (dmaIn(s_buf[(strip + s_slip) & 1]) >= 0) { s_slip ^= 1; s_strip.slips++; }   // already being shown: one was missed
+  strip += s_slip;
+  if (strip >= N_STRIPS) strip -= N_STRIPS;
+  pos = strip * STRIP_PX;
+  buf = s_buf[1] ? s_buf[strip & 1] : buf;
+  bool stale = false;
+  constexpr int PART = RgbPanel::WIDTH * 2 * 2;        // two rows at a time: has the DMA overtaken the copy?
+  for (int o = 0; o < bytes; o += PART) {
+    if (body && !stale && dmaIn(buf) >= o) stale = true;
+    memcpy((uint8_t *)buf + o, (const uint8_t *)(s_cur + pos) + o, PART);
+  }
+  if (stale) s_strip.stale++;
+  if (body && dmaIn(buf) >= 0) s_strip.tight++;
+  const uint32_t dt = (uint32_t)esp_timer_get_time() - t0;
+  s_strip.refills++;
+  s_strip.usSum += dt;
+  if (dt > s_strip.usMax) s_strip.usMax = dt;
+  int next = pos + STRIP_PX;
+  if (next >= RgbPanel::WIDTH * RgbPanel::HEIGHT) next = 0;
+  if (s_preload) Cache_Start_DCache_Preload((uint32_t)((next ? s_cur : s_next) + next), bytes, 0);
+  s_busy = false;
+  return woken == pdTRUE;
+}
+#endif
+
 bool IRAM_ATTR onVsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *) {
   s_vsUs = (uint32_t)esp_timer_get_time();
   if (s_flipTo) {                                 // DMA just restarted at the chain head
@@ -120,7 +187,11 @@ bool RgbPanel::begin() {
   cfg.timings.flags.pclk_idle_high = 0;
   cfg.data_width = 16;
   cfg.bits_per_pixel = 16;
+#if LCD_BOUNCE_LINES > 0
+  cfg.flags.no_fb = 1;                      // the framebuffers and the refill are ours (onRefill)
+#else
   cfg.num_fbs = 2;                          // <- the only change vs Arduino_GFX
+#endif
   // Bounce buffers (LCD_BOUNCE_LINES > 0): the panel DMA reads two small internal-RAM buffers that
   // the driver refills from the current framebuffer in an interrupt - its framebuffer switch does
   // not depend on the DMA descriptor chain, and PSRAM bus contention cannot starve the panel.
@@ -136,19 +207,35 @@ bool RgbPanel::begin() {
                          LCD_R0_PIN, LCD_R1_PIN, LCD_R2_PIN, LCD_R3_PIN, LCD_R4_PIN };
   for (int i = 0; i < 16; i++) cfg.data_gpio_nums[i] = data[i];
   cfg.flags.disp_active_low = 1;
-  cfg.flags.fb_in_psram = 1;
+  cfg.flags.fb_in_psram = LCD_BOUNCE_LINES == 0;
 
   s_vsync = xSemaphoreCreateBinary();
   if (!s_vsync) return false;
+#if LCD_BOUNCE_LINES > 0
+  s_switched = xSemaphoreCreateBinary();
+  if (!s_switched) return false;
+  for (int i = 0; i < 2; i++) {             // before the panel starts: its first strips come from here
+    const size_t n = (size_t)WIDTH * HEIGHT * 2;
+    s_fb[i] = (uint16_t *)heap_caps_aligned_calloc(64, 1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_fb[i]) return false;
+    Cache_WriteBack_Addr((uint32_t)s_fb[i], n);
+  }
+  s_cur = s_fb[0];
+  s_next = s_fb[0];
+#endif
   if (esp_lcd_new_rgb_panel(&cfg, &s_panel) != ESP_OK) return false;
 
   esp_lcd_rgb_panel_event_callbacks_t cbs = {};
   cbs.on_vsync = onVsync;
-  if (LCD_BOUNCE_LINES > 0) cbs.on_frame_buf_complete = onFrameDone;   // late-refill counter
+#if LCD_BOUNCE_LINES > 0
+  cbs.on_frame_buf_complete = onFrameDone;   // late-refill counter
+  cbs.on_bounce_empty = onRefill;
+#endif
   if (esp_lcd_rgb_panel_register_event_callbacks(s_panel, &cbs, nullptr) != ESP_OK) return false;
   if (esp_lcd_panel_reset(s_panel) != ESP_OK) return false;
   if (esp_lcd_panel_init(s_panel) != ESP_OK) return false;
 
+#if LCD_BOUNCE_LINES == 0
   void *fb0 = nullptr, *fb1 = nullptr;
   if (esp_lcd_rgb_panel_get_frame_buffer(s_panel, 2, &fb0, &fb1) != ESP_OK) return false;
   s_fb[0] = (uint16_t *)fb0;
@@ -158,6 +245,7 @@ bool RgbPanel::begin() {
     memset(s_fb[i], 0, bytes);
     Cache_WriteBack_Addr((uint32_t)s_fb[i], bytes);
   }
+#endif
   // The panel is fed from PSRAM by GDMA and must never wait: when its DMA loses the bus to
   // other GDMA channels (NAV-1's buffer copies, the SD card's SPI) the rest of that frame is
   // shifted sideways (seen on video 2026-09-29 as doubled tiles after taps). All channels had
@@ -165,7 +253,7 @@ bool RgbPanel::begin() {
   for (int i = 0; i < 5; i++)
     if (GDMA.channel[i].out.peri_sel.sel == 5) { GDMA.channel[i].out.pri.tx_pri = 9; s_gdma = i; }
 #if LCD_BOUNCE_LINES > 0
-  Serial.printf("[LCD] bounce buffers: 2 x %d rows in internal RAM, esp_lcd switches the framebuffers\n", LCD_BOUNCE_LINES);
+  Serial.printf("[LCD] bounce buffers: 2 x %d rows in internal RAM, own refill\n", LCD_BOUNCE_LINES);
 #endif
 #if LCD_OWN_FLIP && LCD_BOUNCE_LINES == 0
   s_ownFlip = captureChain();
@@ -201,6 +289,13 @@ void RgbPanel::show(uint16_t *fb) {
     if (xSemaphoreTake(s_vsync, pdMS_TO_TICKS(60)) != pdTRUE || s_flipTo) s_races++;
     return;
   }
+#if LCD_BOUNCE_LINES > 0
+  // The refill of the next frame's first strip takes the new buffer; from then on nothing reads the old one.
+  xSemaphoreTake(s_switched, 0);
+  s_next = fb;
+  s_shows++;
+  if (s_cur != fb && xSemaphoreTake(s_switched, pdMS_TO_TICKS(80)) != pdTRUE) s_races++;
+#else
   xSemaphoreTake(s_vsync, 0);                                     // drop a stale vsync
   const uint32_t v0 = s_vsyncCount, t0 = micros();
   // Passing one of the driver's own framebuffers makes esp_lcd switch the scan-out
@@ -216,7 +311,23 @@ void RgbPanel::show(uint16_t *fb) {
   // Drop it and wait for a vsync that certainly happened after the request.
   xSemaphoreTake(s_vsync, 0);
   xSemaphoreTake(s_vsync, pdMS_TO_TICKS(60));                     // wait for the switch
+#endif
 }
+
+#if LCD_BOUNCE_LINES > 0
+bool RgbPanel::refilling() { return s_busy; }
+RgbPanel::StripStats RgbPanel::stripStats(bool reset) {
+  StripStats s = s_strip;
+  s.stripUs = STRIP_US;
+  if (reset) s_strip = {};
+  return s;
+}
+void RgbPanel::setPreload(bool on) { s_preload = on; }
+#else
+bool RgbPanel::refilling() { return false; }
+RgbPanel::StripStats RgbPanel::stripStats(bool) { return {}; }
+void RgbPanel::setPreload(bool) {}
+#endif
 
 void RgbPanel::takeShowStats(uint32_t &shows, uint32_t &races, uint32_t &drawUsMax) {
   shows = s_shows; races = s_races; drawUsMax = s_drawUsMax;

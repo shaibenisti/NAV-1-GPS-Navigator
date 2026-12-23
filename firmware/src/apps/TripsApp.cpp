@@ -26,7 +26,8 @@ int s_page = P_RECORD;
 int s_openTrip = -1;                     // console: open this trip's detail on the next create()
 
 constexpr int DEL_W = 84;                // small delete button at the end of a list row
-constexpr int MAX_TRIPS = 40, ROUTE_PTS = 400, ROUTE_W = 436, ROUTE_H = 230;
+constexpr int MAX_TRIPS = 30;            // rows per page of the list (older ones: next page)
+constexpr int ROUTE_W = 436, ROUTE_H = 230;
 constexpr uint32_t C_GO = 0x2E7D32, C_STOP = 0xC62828, C_OK = 0x66BB6A, C_WAIT = 0xFFB300, C_ROUTE = 0x4FC3F7;
 
 struct Ui {
@@ -35,11 +36,13 @@ struct Ui {
   lv_obj_t *tripsTitle = nullptr, *tripsCount = nullptr, *list = nullptr, *detail = nullptr, *back = nullptr;
   lv_obj_t *delBtn = nullptr, *delLbl = nullptr;
   lv_obj_t *total[6] = {};
-  bool wasRecording = false, listPending = false;
+  lv_obj_t *routeBox = nullptr;          // detail: waiting for its track
+  uint32_t rev = 0;                      // TripRecorder revision of the shown list
 };
 Ui s_ui;
 TripRecorder::Summary *s_trips = nullptr;   // PSRAM while the app is open (MAX_TRIPS)
-int s_tripCount = 0;
+int s_tripCount = 0, s_skip = 0;                // rows shown, newer trips before them
+String s_routeBase;                             // trip whose route is drawn into routeBox
 int s_delArmed = -1;                            // list index whose delete button was tapped once (-1 none)
 bool s_delFailed = false, s_delWide = false;    // a file could not be deleted / the armed button is the wide one
 bool s_delAll = false;                          // deleting the whole /data/trips folder
@@ -113,7 +116,8 @@ void updateRecord() {
   const bool waiting = rec ? TripRecorder::waitingForFix() : !fix;
   Apps::setText(s_ui.recState, rec ? (waiting ? "WAITING FOR FIX" : "RECORDING") : (fix ? "READY" : "NO FIX"));
   lv_obj_set_style_text_color(s_ui.recState, lv_color_hex(rec ? (waiting ? C_WAIT : 0xFF5252) : (fix ? C_OK : C_WAIT)), 0);
-  if (rec) Apps::setText(s_ui.recInfo, waiting ? "The route starts once the GPS has a fix." : "Keeps recording when you leave this app.");
+  if (TripRecorder::writeProblem()) Apps::setText(s_ui.recInfo, LV_SYMBOL_WARNING "  The card does not take the data!");
+  else if (rec) Apps::setText(s_ui.recInfo, waiting ? "The route starts once the GPS has a fix." : "Keeps recording when you leave this app.");
   else Apps::setText(s_ui.recInfo, fix ? "GPS ready. The trip is saved when you press Stop."
                                        : "Start now: the route begins at the first GPS fix.");
   char b[32];
@@ -141,7 +145,7 @@ void freeRoute() {
 
 void closeDetail() {
   if (s_ui.detail) { lv_obj_delete(s_ui.detail); s_ui.detail = nullptr; }
-  s_ui.delBtn = s_ui.delLbl = nullptr;
+  s_ui.delBtn = s_ui.delLbl = s_ui.routeBox = nullptr;
   s_delArmed = -1;
   freeRoute();
   lv_obj_set_hidden(s_ui.list, false);
@@ -152,13 +156,15 @@ void closeDetail() {
 void onBack(lv_event_t *) { closeDetail(); }
 
 // Route shape: lat/lon scaled into the box (longitude shrunk by cos(latitude)), aspect kept.
-void drawRoute(lv_obj_t *box, const TripRecorder::Summary &t) {
-  float *lat = (float *)heap_caps_malloc(ROUTE_PTS * sizeof(float) * 2, MALLOC_CAP_SPIRAM);
-  if (!lat) return;
-  float *lon = lat + ROUTE_PTS;
-  const int n = TripRecorder::track(t.base, lat, lon, ROUTE_PTS);
+// The track comes from the card in the background: called again by update() until it is there.
+void drawRoute() {
+  lv_obj_t *box = s_ui.routeBox;
+  if (!box) return;
+  const float *lat, *lon;
+  const int n = TripRecorder::trackAsync(s_routeBase.c_str(), &lat, &lon);
+  if (n < 0) return;
+  s_ui.routeBox = nullptr;
   if (n < 2) {
-    heap_caps_free(lat);
     lv_obj_center(label(box, &lv_font_montserrat_14, lv_color_hex(0xBBBBBB), "No route recorded"));
     return;
   }
@@ -169,12 +175,11 @@ void drawRoute(lv_obj_t *box, const TripRecorder::Summary &t) {
   const float pad = 16, scale = min((ROUTE_W - 2 * pad) / w, (ROUTE_H - 2 * pad) / h);
   const float ox = (ROUTE_W - w * scale) / 2, oy = (ROUTE_H - h * scale) / 2;
   s_route = (lv_point_precise_t *)heap_caps_malloc(n * sizeof(lv_point_precise_t), MALLOC_CAP_SPIRAM);
-  if (!s_route) { heap_caps_free(lat); return; }
+  if (!s_route) return;
   for (int i = 0; i < n; i++) {
     s_route[i].x = ox + (lon[i] - lo0) * k * scale;
     s_route[i].y = ROUTE_H - (oy + (lat[i] - la0) * scale);     // north up
   }
-  heap_caps_free(lat);
   lv_obj_t *line = lv_line_create(box);
   lv_line_set_points(line, s_route, n);
   lv_obj_set_style_line_width(line, 4, 0);
@@ -198,7 +203,7 @@ void drawRoute(lv_obj_t *box, const TripRecorder::Summary &t) {
 void onShowOnMap(lv_event_t *e) {
   const int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (i < 0 || i >= s_tripCount) return;
-  mapAppShowTrip(s_trips[i].base.c_str());
+  mapAppShowTrip(s_trips[i].base);
   Shell::switchApp("Map");
 }
 
@@ -206,7 +211,7 @@ void onShowOnMap(lv_event_t *e) {
 void onFollow(lv_event_t *e) {
   const int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (i < 0 || i >= s_tripCount) return;
-  if (Navigator::follow(s_trips[i].base, s_trips[i].title.c_str())) Shell::switchApp("Navigate");
+  if (Navigator::follow(s_trips[i].base, s_trips[i].title)) Shell::switchApp("Navigate");
 }
 
 // Delete: the three files of the trip, one background delete after the other (.json last,
@@ -270,7 +275,7 @@ void updateDelete() {
     else { s_delStep++; if (startDeleteStep()) return; }
   }
   s_delStep = -1;
-  if (!s_delFailed) { if (s_ui.detail) closeDetail(); rebuildList(); }
+  if (!s_delFailed) { if (s_ui.detail) closeDetail(); s_delArmed = -1; }   // the list follows by itself (new revision)
   else if (s_ui.delLbl) {                                        // still the same screen: say so, allow a retry
     s_delArmed = -1;
     lv_obj_remove_state(s_ui.delBtn, LV_STATE_DISABLED);
@@ -285,7 +290,7 @@ void openDetail(int i) {
   lv_obj_set_hidden(s_ui.list, true);
   lv_obj_set_hidden(s_ui.back, false);
   lv_obj_set_hidden(s_ui.tripsCount, true);
-  lv_label_set_text(s_ui.tripsTitle, t.title.c_str());
+  lv_label_set_text(s_ui.tripsTitle, t.title);
   s_ui.detail = lv_obj_create(p);
   lv_obj_remove_style_all(s_ui.detail);
   lv_obj_set_pos(s_ui.detail, 0, 50);
@@ -296,7 +301,9 @@ void openDetail(int i) {
   lv_obj_set_style_bg_color(box, lv_color_hex(0x0C1016), 0);
   lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(box, 10, 0);
-  drawRoute(box, t);
+  s_ui.routeBox = box;
+  s_routeBase = t.base;
+  drawRoute();
   char b[32];
   const int x = 0, y0 = ROUTE_H + 12, dx = 230;
   snprintf(b, sizeof(b), "%.2f km", t.distanceKm);
@@ -359,35 +366,45 @@ void buildTotals(lv_obj_t *p) {
 }
 
 void updateTotals() {
-  uint32_t dur = 0, mov = 0;
-  float km = 0, longest = 0, top = 0;
-  for (int i = 0; i < s_tripCount; i++) {
-    dur += s_trips[i].durationS;
-    mov += s_trips[i].movingS;
-    km += s_trips[i].distanceKm;
-    longest = max(longest, s_trips[i].distanceKm);
-    top = max(top, s_trips[i].maxKmh);
-  }
+  const TripRecorder::Totals t = TripRecorder::totals();         // every trip, not only the listed page
   char b[32];
-  snprintf(b, sizeof(b), "%d", s_tripCount);
+  snprintf(b, sizeof(b), "%d", t.trips);
   lv_label_set_text(s_ui.total[0], b);
-  snprintf(b, sizeof(b), "%.2f km", km);
+  snprintf(b, sizeof(b), "%.2f km", t.distanceKm);
   lv_label_set_text(s_ui.total[1], b);
-  lv_label_set_text(s_ui.total[2], hms(dur).c_str());
-  lv_label_set_text(s_ui.total[3], hms(mov).c_str());
-  snprintf(b, sizeof(b), "%.2f km", longest);
+  lv_label_set_text(s_ui.total[2], hms(t.durationS).c_str());
+  lv_label_set_text(s_ui.total[3], hms(t.movingS).c_str());
+  snprintf(b, sizeof(b), "%.2f km", t.longestKm);
   lv_label_set_text(s_ui.total[4], b);
-  snprintf(b, sizeof(b), "%.1f km/h", top);
+  snprintf(b, sizeof(b), "%.1f km/h", t.maxKmh);
   lv_label_set_text(s_ui.total[5], b);
 }
 
+void onPage(lv_event_t *e) {
+  s_skip = max(0, s_skip + (int)(intptr_t)lv_event_get_user_data(e) * MAX_TRIPS);
+  lv_async_call([](void *) { if (s_ui.list) { rebuildList(); lv_obj_scroll_to_y(s_ui.list, 0, LV_ANIM_OFF); } }, nullptr);   // not inside the row's own event
+}
+
+void pageRow(const char *text, int dir) {
+  lv_obj_t *b = lv_button_create(s_ui.list);
+  lv_obj_set_size(b, lv_pct(100), 56);
+  lv_obj_set_style_bg_color(b, lv_color_hex(0x37474F), 0);
+  lv_obj_center(label(b, &lv_font_montserrat_20, lv_color_white(), text));
+  lv_obj_add_event_cb(b, onPage, LV_EVENT_CLICKED, (void *)(intptr_t)dir);
+}
+
 void rebuildList() {
-  s_tripCount = s_trips ? TripRecorder::list(s_trips, MAX_TRIPS) : 0;
+  s_ui.rev = TripRecorder::revision();
+  const int all = TripRecorder::count();
+  while (s_skip && s_skip >= all) s_skip = max(0, s_skip - MAX_TRIPS);
+  s_tripCount = s_trips ? TripRecorder::list(s_trips, MAX_TRIPS, s_skip) : 0;
   lv_obj_clean(s_ui.list);
   s_ui.delBtn = s_ui.delLbl = nullptr;
   s_delArmed = -1;
-  lv_label_set_text_fmt(s_ui.tripsCount, "%d %s", s_tripCount, s_tripCount == 1 ? "trip" : "trips");
-  if (!s_tripCount) label(s_ui.list, &lv_font_montserrat_20, lv_color_hex(0xBBBBBB), "No trips yet. Start one on the Record page.");
+  lv_label_set_text_fmt(s_ui.tripsCount, "%d %s", all, all == 1 ? "trip" : "trips");
+  if (!s_tripCount) label(s_ui.list, &lv_font_montserrat_20, lv_color_hex(0xBBBBBB),
+                          TripRecorder::loading() ? "Reading the trips..." : "No trips yet. Start one on the Record page.");
+  if (s_skip) pageRow(LV_SYMBOL_UP "  Newer trips", -1);
   for (int i = 0; i < s_tripCount; i++) {
     const TripRecorder::Summary &t = s_trips[i];
     lv_obj_t *row = lv_obj_create(s_ui.list);                    // trip button + small delete button
@@ -403,13 +420,14 @@ void rebuildList() {
     lv_obj_set_style_bg_color(db, lv_color_hex(C_STOP), 0);
     lv_obj_center(label(db, &lv_font_montserrat_20, lv_color_white(), LV_SYMBOL_TRASH));
     lv_obj_add_event_cb(db, onDelete, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-    lv_obj_t *a = label(b, &lv_font_montserrat_20, lv_color_white(), t.title.c_str());
+    lv_obj_t *a = label(b, &lv_font_montserrat_20, lv_color_white(), t.title);
     lv_obj_align(a, LV_ALIGN_TOP_LEFT, 0, -6);
     char s[80];
     snprintf(s, sizeof(s), "%.2f km   %s   max %.0f km/h", t.distanceKm, hms(t.durationS).c_str(), t.maxKmh);
     lv_obj_align(label(b, &lv_font_montserrat_14, lv_color_hex(0xE0E0E0), s), LV_ALIGN_BOTTOM_LEFT, 0, 6);
     lv_obj_align(label(b, &lv_font_montserrat_20, lv_color_white(), LV_SYMBOL_RIGHT), LV_ALIGN_RIGHT_MID, 0, 0);
   }
+  if (s_skip + s_tripCount < all) pageRow(LV_SYMBOL_DOWN "  Older trips", 1);
   if (s_tripCount) {                                             // wide "delete all" at the very end
     lv_obj_t *all = lv_button_create(s_ui.list);
     lv_obj_set_size(all, lv_pct(100), 56);
@@ -424,7 +442,6 @@ void rebuildList() {
 // ---- lifecycle -------------------------------------------------------------------------
 void freeTrips() {
   if (!s_trips) return;
-  for (int i = 0; i < MAX_TRIPS; i++) s_trips[i].~Summary();
   heap_caps_free(s_trips);
   s_trips = nullptr;
   s_tripCount = 0;
@@ -433,31 +450,25 @@ void freeTrips() {
 void create(lv_obj_t *content) {
   s_ui = Ui();
   s_trips = (TripRecorder::Summary *)heap_caps_malloc(sizeof(TripRecorder::Summary) * MAX_TRIPS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (s_trips) for (int i = 0; i < MAX_TRIPS; i++) new (&s_trips[i]) TripRecorder::Summary();
+  s_skip = 0;
   Apps::buildMenu(content, PAGE_NAME, P_COUNT, s_ui.menu, s_ui.page, onMenu);
   buildRecord(s_ui.page[P_RECORD]);
   buildTrips(s_ui.page[P_TRIPS]);
   buildTotals(s_ui.page[P_TOTALS]);
   rebuildList();
-  s_ui.wasRecording = TripRecorder::recording();
   updateRecord();
   showPage(s_page);
   if (s_openTrip >= 0) { openDetail(s_openTrip); s_openTrip = -1; }
 }
 
 void update() {
+  drawRoute();
   static uint32_t last = 0;
   if (millis() - last < 500) return;
   last = millis();
   updateDelete();
   if (s_page == P_RECORD) updateRecord();
-  const bool rec = TripRecorder::recording();
-  if (s_ui.wasRecording && !rec) s_ui.listPending = true;      // a trip was just stopped ...
-  if (s_ui.listPending && !TripRecorder::saving()) {           // ... list it once its files are on the card
-    s_ui.listPending = false;
-    if (!s_ui.detail) rebuildList();
-  }
-  s_ui.wasRecording = rec;
+  if (s_delStep < 0 && s_delArmed < 0 && !s_ui.detail && TripRecorder::revision() != s_ui.rev) rebuildList();   // loaded, a trip ended, deleted
 }
 
 void destroy() {

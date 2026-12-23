@@ -45,7 +45,7 @@ namespace Navigator {
   bool goTo(const char *name, double lat, double lon);
   // Follow a trip (TripRecorder base path). Without `forceReverse` the direction is chosen by the
   // nearer end: standing at the trip's end means "take me back".
-  bool follow(const String &base, const char *title, bool forceReverse = false, bool autoDirection = true);
+  bool follow(const String &base, const char *title, bool forceReverse = false, bool autoDirection = true, bool wait = false);
   void reverse();                        // Route: the other way
   void stop();
 

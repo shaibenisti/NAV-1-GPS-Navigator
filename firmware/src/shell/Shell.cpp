@@ -2,6 +2,8 @@
 #include "Shell.h"
 
 #include <esp_heap_caps.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
 #include "../../config.h"
 #include "../LvglPort.h"
 #include "../Display.h"
@@ -319,9 +321,10 @@ void updateOtaOverlay() {
     lv_obj_set_style_text_font(s_otaLabel, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(s_otaLabel, lv_color_white(), 0);
     lv_obj_set_style_text_align(s_otaLabel, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_otaLabel, LV_ALIGN_CENTER, 0, -50);
+    lv_obj_set_width(s_otaLabel, Display::UI_W - 40);       // wraps
+    lv_obj_align(s_otaLabel, LV_ALIGN_CENTER, 0, -90);
     s_otaBar = lv_bar_create(s_otaOverlay);
-    lv_obj_set_size(s_otaBar, 600, 24);
+    lv_obj_set_size(s_otaBar, Display::UI_W - 60, 24);
     lv_obj_align(s_otaBar, LV_ALIGN_CENTER, 0, 20);
   }
   char t[96];
@@ -367,6 +370,12 @@ void updateToast() {
     else if (ev == Navigator::Event::OffRoute) { snprintf(t, sizeof(t), LV_SYMBOL_WARNING "  Off the route (%.0f m)", st.offM); showToast(t, 0xC62828); }
     else if (ev == Navigator::Event::BackOnRoute) showToast(LV_SYMBOL_OK "  Back on the route", 0x1565C0);
   }
+  static bool tripBad = false;
+  if (TripRecorder::writeProblem() != tripBad) {
+    tripBad = !tripBad;
+    if (tripBad) showToast(LV_SYMBOL_WARNING "  Trip not saved: SD card error", 0xC62828);
+    else if (TripRecorder::recording()) showToast(LV_SYMBOL_OK "  Trip is being saved again", 0x2E7D32);
+  }
   if (s_toast && !lv_obj_is_hidden(s_toast) && millis() - s_toastMs > TOAST_MS) lv_obj_set_hidden(s_toast, true);
 }
 
@@ -395,7 +404,7 @@ void updateStatusBar() {
                 (unsigned)d.satsUsed, (unsigned)d.satsInView());
   if (strcmp(buf, lastGps)) { strcpy(lastGps, buf); lv_label_set_text(s_sbGps, buf); }
 
-  snprintf(buf, sizeof(buf), "%s%s  %s%s  %s", TripRecorder::recording() ? "REC  " : "", BleService::advertising() || BleService::connectedCount() ? LV_SYMBOL_BLUETOOTH : "",
+  snprintf(buf, sizeof(buf), "%s%s  %s%s  %s", TripRecorder::recording() ? (TripRecorder::writeProblem() ? LV_SYMBOL_WARNING " REC  " : "REC  ") : "", BleService::advertising() || BleService::connectedCount() ? LV_SYMBOL_BLUETOOTH : "",
            WifiService::hotspotOn() ? "AP " : "", WifiService::state() == WifiService::State::Connected ? LV_SYMBOL_WIFI : "",
            s_sd.logging() ? LV_SYMBOL_SD_CARD : "");
   if (strcmp(buf, lastIcons)) { strcpy(lastIcons, buf); lv_label_set_text(s_sbIcons, buf); }
@@ -678,7 +687,10 @@ void updateServices() {
   TIMED("backlight", Backlight::update());
 }
 
+volatile bool s_loopAlive = true, s_loopExempt = false;   // UI loop watchdog (loopWatch)
+
 void diagPump() {
+  s_loopAlive = true;
   s_link->update();
   LvglPort::update();
   updateServices();
@@ -799,7 +811,29 @@ void Shell::switchApp(const char *name) {
   lv_async_call(doSwitch, nullptr);
 }
 
+// Watchdog of the UI loop: stuck for LOOP_STUCK_S -> restart (a running trip resumes; the core dump says where it was).
+// Console commands may take long (sending a file to the PC) and do not count.
+constexpr int LOOP_STUCK_S = 20;
+
+static void loopWatch(void *) {
+  static int stuck = 0;
+  stuck = s_loopAlive || s_loopExempt ? 0 : stuck + 1;
+  s_loopAlive = false;
+  if (stuck >= LOOP_STUCK_S) { esp_rom_printf("[SHELL] UI loop stuck for %d s: restart\n", LOOP_STUCK_S); abort(); }
+}
+
+static void startLoopWatch() {
+  esp_timer_handle_t t;
+  esp_timer_create_args_t a = {};
+  a.callback = loopWatch;
+  a.name = "loopwatch";
+  if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_periodic(t, 1000000);
+}
+
 void Shell::update() {
+  static bool watching = false;
+  if (!watching) { watching = true; startLoopWatch(); }
+  s_loopAlive = true;
   const uint32_t t0 = micros();
   LvglPort::update();
   const uint32_t tLvgl = micros();
@@ -813,7 +847,9 @@ void Shell::update() {
   updateServices();
   runBenchmark();
   TIMED("report", reportPeriodic());
+  s_loopExempt = true;
   TIMED("console", handleConsole());
+  s_loopExempt = false;
   if (s_flashBackAt && millis() >= s_flashBackAt) {
     s_flashBackAt = 0;
     Serial.printf("[FL] +%ums -> Home\n", (unsigned)(millis() - s_probeT0));

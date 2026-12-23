@@ -98,6 +98,7 @@ loc();st();trips();places();nav();setInterval(loc,2000);setInterval(st,10000);se
 constexpr uint32_t WEB_STACK = 8192;
 constexpr size_t XFER = 4096;                              // file transfer chunk (PSRAM buffer)
 SdLog *s_sd = nullptr;
+uint32_t s_readerUsedMs = 0;                                // web task: the reader slot is closed 5 s after its last use
 WebServer s_server(80);
 volatile bool s_started = false;                            // the server task runs (it clears this itself when it ends)
 TaskHandle_t s_task = nullptr;
@@ -284,23 +285,28 @@ uint8_t *xferBuf() {
 }
 
 void handleTrips() {
-  static TripRecorder::Summary *trips = nullptr;            // web task only
-  if (!trips) {
-    trips = (TripRecorder::Summary *)heap_caps_malloc(sizeof(TripRecorder::Summary) * 30, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!trips) { s_server.send(503, "text/plain", "no memory"); return; }
-    for (int i = 0; i < 30; i++) new (&trips[i]) TripRecorder::Summary();
-  }
-  const int n = TripRecorder::list(trips, 30);
+  constexpr int PART = 16;                                  // all trips, sent in parts
+  auto *trips = (TripRecorder::Summary *)heap_caps_malloc(sizeof(TripRecorder::Summary) * PART, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!trips) { s_server.send(503, "text/plain", "no memory"); return; }
+  s_server.sendHeader("Cache-Control", "no-store");
+  s_server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  s_server.send(200, "application/json", "");
   String j = "[";
-  for (int i = 0; i < n; i++) {
-    const TripRecorder::Summary &t = trips[i];
-    const String dir = isdigit((unsigned char)t.name[0]) ? t.name.substring(0, 4) : String("undated");
-    if (i) j += ',';
-    j += "{\"name\":\"" + t.name + "\",\"title\":\"" + t.title + "\",\"distance_km\":" + String(t.distanceKm, 3) +
-         ",\"duration_s\":" + String(t.durationS) + ",\"max_kmh\":" + String(t.maxKmh, 1) + ",\"points\":" + String(t.points) +
-         ",\"gpx\":\"/trips/" + dir + "/" + t.name + ".gpx\",\"csv\":\"/trips/" + dir + "/" + t.name + ".csv\"}";
+  for (int at = 0, n; (n = TripRecorder::list(trips, PART, at)) > 0; at += n) {
+    for (int i = 0; i < n; i++) {
+      const TripRecorder::Summary &t = trips[i];
+      const char *rel = t.base + strlen("/data/trips/");    // <year>/<name>
+      if (at + i) j += ',';
+      j += String("{\"name\":") + jsonText(t.name) + ",\"title\":" + jsonText(t.title) + ",\"distance_km\":" + String(t.distanceKm, 3) +
+           ",\"duration_s\":" + String(t.durationS) + ",\"max_kmh\":" + String(t.maxKmh, 1) + ",\"points\":" + String(t.points) +
+           ",\"gpx\":\"/trips/" + rel + ".gpx\",\"csv\":\"/trips/" + rel + ".csv\"}";
+    }
+    s_server.sendContent(j);
+    j = "";
   }
-  sendJson(j + "]");
+  heap_caps_free(trips);
+  s_server.sendContent(j + "]");
+  s_server.sendContent("");                                 // end of the chunked answer
 }
 
 // /trips/<dir>/<name>.gpx|.csv - names are checked: only [0-9A-Za-z_-], no path tricks.
@@ -320,18 +326,17 @@ void handleFile() {
   s_server.send(200, ext == ".gpx" ? "application/gpx+xml" : "text/csv", "");
   uint8_t *buf = xferBuf();
   for (int32_t off = 0; buf && off < size;) {
-    const int got = s_sd->readChunk(path.c_str(), off, buf, XFER);
+    const int got = s_sd->readAt(path.c_str(), off, buf, XFER);   // kept open: a long trip took ever longer per part before
     if (got <= 0) break;
     s_server.sendContent((const char *)buf, got);
     off += got;
   }
+  s_readerUsedMs = millis();
 }
 
-// ---- offline map: /map/... = /www/map/... (page + libraries), /maps/<file>.pmtiles = /maps/... ----------
+// ---- offline map: /map/...  = /www/map/... (page + libraries), /maps/<file>.pmtiles = /maps/... ----------
 // Both from the SD card (copied from the PC, tools/scripts/maps.ps1). The map files are PMTiles
 // archives read by the page with HTTP range requests; the file stays open between requests.
-uint32_t s_readerUsedMs = 0;
-
 const char *contentType(const String &p) {
   if (p.endsWith(".html")) return "text/html";
   if (p.endsWith(".js")) return "application/javascript";
@@ -441,7 +446,6 @@ void addRoutes() {
   s_server.on("/api/goto", HTTP_POST, handleGoTo);
   s_server.on("/api/nav/stop", HTTP_POST, handleNavStop);
   s_server.onNotFound([] { s_requests++; route(); });
-  s_server.enableCORS(true);
   const char *hdrs[] = { "Range" };
   s_server.collectHeaders(hdrs, 1);
 }

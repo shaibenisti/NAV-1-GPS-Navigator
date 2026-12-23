@@ -56,7 +56,9 @@ public:
   bool readFile(const char *path, String &out, size_t maxBytes = 4096);   // small files only
   bool writeFile(const char *path, const char *text);                      // replaces; small files only
   bool writeFile(const char *path, const uint8_t *data, size_t n);         // replaces (blocks while writing)
-  // Same in a background task (creates the parent folders). A small file rewrite takes
+  bool writeFileSafe(const char *path, const char *text);   // replaces through <path>.tmp: a power cut never leaves half a file
+  bool recoverFile(const char *path);                      // before the first read of such a file
+  // writeFileSafe() in a background task (creates the parent folders). A small file rewrite takes
   // ~0.5 s on the 256 GB card - too long for the UI loop. false = busy / no card.
   bool writeFileAsync(const char *path, const String &text);
   bool writingAsync() const { return _wBusy; }
@@ -67,7 +69,8 @@ public:
   // Random access to one big file kept open between calls (offline map, web task only): opening and
   // seeking walk the FAT cluster chain from the start (no fast seek in this build), a forward seek on
   // the open file only walks the new part. -1 = no file. readerClose(): after idle / before deletes.
-  int readAt(const char *path, uint32_t offset, uint8_t *buf, size_t n, uint32_t *size = nullptr, int slot = 0);   // slot 1: Map app
+  int readAt(const char *path, uint32_t offset, uint8_t *buf, size_t n, uint32_t *size = nullptr, int slot = 0);   // slot 1: Map app, 2: trip tracks
+  static constexpr int READERS = 3;
   void readerClose(int slot = 0);
   void fsInfo(const char *path, Print &o);    // read-only: volume layout, allocation hints, a file's clusters
   void rawSector(uint32_t sector, Print &o);  // read-only: one raw card sector (non-zero count + first bytes)
@@ -84,6 +87,7 @@ public:
   // UI and the writer keep running). Refuses paths in use. One deletion at a time.
   bool removeStart(const char *path);
   bool removing() const { return _rmBusy; }
+  uint32_t removeRuns() const { return _rmRuns; }         // finished deletions since the start (lists refresh when it changes)
   uint32_t removedCount() const { return _rmCount; }      // files + folders deleted by the last/current run
   bool removeFailed() const { return _rmFailed; }
   // Delete the older GPS log sessions (Snnnn.*) in a folder, keeping the newest `keep` and
@@ -102,6 +106,8 @@ public:
   bool dump(const char *path, Print &out);               // framed: <<<BEGIN ...>>> ... <<<END ...>>>
 
   // --- status (for screens / logs) ---
+  void requestRemount() { _remountReq = true; }          // console test
+  uint32_t remounts() const { return _remounts; }
   bool mounted() const { return _mounted; }
   bool logging() const { return _logging || _openPending; }   // pending: the writer creates the files after the boot
   const char *sessionName() const { return _session; }   // "S0003" or ""
@@ -128,6 +134,10 @@ private:
     size_t _len = 0;
   };
 
+  bool remount();                               // writer task: the card failed / was pulled
+  void noteWrite(bool ok) { _failStreak = ok ? 0 : _failStreak + 1; }
+  volatile bool _remountReq = false;
+  uint32_t _failStreak = 0, _remountMs = 0, _remounts = 0, _spiHz = 0;
   uint8_t wakeUpCard();
   int scanNextNumber();
   bool createSessionFiles(int from, bool knownFree);
@@ -154,8 +164,8 @@ private:
   uint64_t _cardMB = 0;
   char _session[16] = "";
   File _csv, _nmea;
-  File _reader[2];                              // readAt(): open map file (slot 0: web page, slot 1: Map app)
-  String _readerPath[2];
+  File _reader[READERS];                        // readAt(): file kept open per slot
+  String _readerPath[READERS];
   NmeaSink _nmeaSink{*this};
   uint32_t _csvLines = 0, _nmeaBytes = 0, _errors = 0, _dropped = 0;
   uint32_t _lastFlush = 0;
@@ -169,13 +179,13 @@ private:
   bool _auxUsed[AUX_FILES] = {};                // slot handed out (auxOpen .. auxClose), UI side
   char _auxPath[AUX_FILES][96] = {};            // path of a handed-out slot (inUse before the writer opened it)
   volatile bool _auxFailed[AUX_FILES] = {};
-  void writeAuxRecords();                       // writer task: drain _auxStream
+  bool writeAuxRecord();                        // writer task: one record of _auxStream
   SemaphoreHandle_t _cardMutex = nullptr;       // list()/dump() vs the writer task
   // file manager
   int _pdrv = -1;                               // FatFs drive of the card ("0:"), found at first use
   bool fatPath(const char *path, char *out, size_t n);
   volatile bool _rmBusy = false, _rmFailed = false;
-  volatile uint32_t _rmCount = 0;
+  volatile uint32_t _rmCount = 0, _rmRuns = 0;
   char _rmPath[128] = "";
   static void removeTask(void *self);
   int _rmKeep = -1;                             // >= 0: removeTask deletes old sessions instead of a tree

@@ -86,6 +86,7 @@ void GpsParser::parseGsv(const char *sentence, int c) {
   if (part >= parts) {                        // last part: publish the table
     memcpy(_sats[c], _build[c], sizeof(GpsSat) * _buildCount[c]);
     _satCount[c] = _buildCount[c];
+    _gsvMs[c] = millis();
   }
 }
 
@@ -119,7 +120,7 @@ int GpsParser::satellites(GpsSat *out, int max) const {
   int n = 0;
   const uint32_t now = millis();
   for (int c = 0; c < GNSS_COUNT; c++)
-    for (int i = 0; i < _satCount[c] && n < max; i++) {
+    for (int i = 0; gsvFresh(c) && i < _satCount[c] && n < max; i++) {
       GpsSat s = _sats[c][i];
       for (int k = 0; k < 24; k++)
         if (_usedPrn[k] == s.prn && _usedGnss[k] == s.gnss && now - _usedMs[k] < 2000) s.used = true;
@@ -142,9 +143,9 @@ GpsData GpsParser::snapshot(bool linkUp) {
   d.rmcStatus       = _rmcStatusChar;
   d.fixQuality      = _fixQuality;
   d.satsUsed        = _gps.satellites.isValid() ? _gps.satellites.value() : 0;
-  d.satsViewGps     = _satsViewGps;
-  d.satsViewGlonass = _satsViewGlonass;
-  d.satsViewGalileo = _satsViewGalileo;
+  d.satsViewGps     = gsvFresh(GNSS_GPS) ? _satsViewGps : 0;
+  d.satsViewGlonass = gsvFresh(GNSS_GLONASS) ? _satsViewGlonass : 0;
+  d.satsViewGalileo = gsvFresh(GNSS_GALILEO) ? _satsViewGalileo : 0;
 
   d.locValid = _gps.location.isValid();
   d.locAgeMs = d.locValid ? _gps.location.age() : UINT32_MAX;

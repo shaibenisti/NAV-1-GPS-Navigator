@@ -11,6 +11,7 @@
 #include <string.h>
 #include "MapFont.h"
 #include "MapTiles.h"
+#include "../RgbPanel.h"
 
 namespace {
 
@@ -33,7 +34,7 @@ constexpr uint8_t ROAD_ORDER[R_COUNT] = { R_OTHER, R_RAIL, R_PATH, R_MINOR, R_ME
 enum Land : uint8_t { L_NONE, L_PARK, L_FOREST, L_FARM, L_IND };
 constexpr uint16_t LAND_COL[] = { 0, C_PARK, C_FOREST, C_FARM, C_IND };
 
-constexpr int MAX_TILES = 16;
+constexpr int MAX_TILES = 32;
 constexpr int MAX_PTS = 24000;             // points of one feature
 constexpr int MAX_RINGS = 2048;
 constexpr int MAX_EDGES = 16000;
@@ -75,8 +76,8 @@ char s_path[48] = "";
 // Tile cache (PSRAM): tiles stay read, inflated and indexed between frames - a pan or a zoom step at the same tile
 // zoom (15 .. 17.5 all use zoom-15 tiles) draws without touching the card. Least recently used tiles go first
 // once the cache holds more than CACHE_BYTES; the tiles of the frame being drawn are never evicted.
-constexpr int CACHE_N = 32;
-constexpr size_t CACHE_BYTES = 2u * 1024 * 1024;
+constexpr int CACHE_N = 48;
+constexpr size_t CACHE_BYTES = 1536u * 1024;
 struct Slot { Tile t; int z = -1; uint32_t used = 0; size_t bytes = 0; bool valid = false, empty = false, inUse = false; };
 Slot *s_cache = nullptr;
 uint32_t s_clock = 0, s_hits = 0, s_misses = 0;
@@ -97,13 +98,18 @@ MapRender::Pin *s_pins = nullptr, *s_pinCopy = nullptr; // PSRAM (begin)
 int s_pinN = 0;
 
 // Feature loops (indexing, decoding off-screen geometry) read lots of PSRAM without drawing: sleep a tick every s_featN.
-int s_ticks = 0, s_featN = 192;
+int s_ticks = 0, s_featN = 768;
 uint32_t s_sleeps = 0;                     // one-tick sleeps in the last render (throttle + featTick)
-inline void featTick() { if (s_featN && ++s_ticks >= s_featN) { s_ticks = 0; s_sleeps++; vTaskDelay(1); } }
+bool s_yield = true;
+// The screen's strip refill (~0.2 ms, every 0.4 ms) reads PSRAM too: let it have the bus alone.
+inline void yieldBus() { if (s_yield) while (RgbPanel::refilling()) {} }
+inline void featTick() { yieldBus(); if (s_featN && ++s_ticks >= s_featN) { s_ticks = 0; s_sleeps++; vTaskDelay(1); } }
 
 void *ps(size_t n) { return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 // Big scratch arrays are not zeroed: a 1 MB memset of PSRAM in one go delays the screen refill
 void *psRaw(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+
+inline bool aborted() { return s_haveWant || !s_run; }   // superseded by a newer request, or the app closes
 
 // ---- protobuf bits ---------------------------------------------------------------------------------
 inline uint64_t rdVar(const uint8_t *b, size_t &i, size_t end) {
@@ -403,9 +409,12 @@ uint16_t *s_cv = nullptr;                              // canvas being drawn
 // 1.77 s, refills >= 0.6 ms late in 1 of 4828 frames (worst +0.85 ms); 6000 / 192 - 0.93 s, 3 of 3415 frames (worst
 // +1.75 ms); no sleeps at all - a refill 1.8 ms late within 4 renders. A late refill is a one-frame smear at the left
 // edge. "map tune <pixels> <features>" changes both at run time (0 = no sleeps).
-int s_slice = 6000;
+// Since 2026-12-23 every strip refill is checked (RgbPanel) and the renderer waits while one runs (yieldBus): 0 strips with
+// old rows in 100000, with and without many sleeps; without the wait and with few sleeps 281 of 16510. Hence 24000 / 768.
+int s_slice = 24000;
 int s_work = 0;
 inline void throttle(int px) {
+  yieldBus();
   s_work += px;
   if (s_slice && s_work >= s_slice) { s_work = 0; s_sleeps++; vTaskDelay(1); }
 }
@@ -534,7 +543,7 @@ void lonlatToTile(double lon, double lat, int z, double &x, double &y) {
 inline bool visible(float x0, float y0, float x1, float y1, float m) { return x1 >= -m && x0 <= W + m && y1 >= -m && y0 <= H + m; }
 
 void drawPolys(const Tile &t, const LayerIdx &L, const View &v, int pass) {
-  for (uint32_t q = 0; q < L.n; q++) {
+  for (uint32_t q = 0; q < L.n && !aborted(); q++) {
     featTick();
     const Feat &f = L.f[q];
     if (f.type != 3) continue;
@@ -567,7 +576,7 @@ void drawRoads(const Tile &t, const View &v, int kind, bool casing, float sc) {
   float wd = ROAD_W[kind] * sc;
   if (casing) wd += 2.5f;
   const uint16_t c = casing ? C_CASE : ROAD_COL[kind];
-  for (uint32_t q = 0; q < t.roads.n; q++) {
+  for (uint32_t q = 0; q < t.roads.n && !aborted(); q++) {
     featTick();
     const Feat &f = t.roads.f[q];
     if (f.type != 2 || f.kind != kind) continue;
@@ -799,7 +808,7 @@ void drawLabels(float zoom, const View *views, int nt) {
   // place names first: they have priority over street names
   for (int i = 0; i < nt; i++) {
     const Tile &t = *s_use[i];
-    for (uint32_t q = 0; q < t.places.n && s_nBox < MAX_BOX; q++) {
+    for (uint32_t q = 0; q < t.places.n && s_nBox < MAX_BOX && !aborted(); q++) {
       featTick();
       const Feat &f = t.places.f[q];
       if (f.type != 1 || f.kind == 0) continue;
@@ -821,7 +830,7 @@ void drawLabels(float zoom, const View *views, int nt) {
   for (int pass = 0; pass < 2; pass++) {                                          // bigger roads first
     for (int i = 0; i < nt; i++) {
       const Tile &t = *s_use[i];
-      for (uint32_t q = 0; q < t.roads.n && s_nBox < MAX_BOX; q++) {
+      for (uint32_t q = 0; q < t.roads.n && s_nBox < MAX_BOX && !aborted(); q++) {
         featTick();
         const Feat &f = t.roads.f[q];
         if (f.type != 2 || f.kind < minKind || f.kind == R_RAIL) continue;
@@ -838,13 +847,11 @@ void drawLabels(float zoom, const View *views, int nt) {
   }
 }
 
-inline bool aborted() { return s_haveWant || !s_run; }
-
 bool renderFrame(const MapRender::Req &rq) {
   const float zoom = constrain(rq.zoom, ZMIN, ZMAX);
   const int tz = tzFor(zoom);
   const float scale = 256.0f * powf(2.0f, zoom - tz);               // pixels per tile
-  const float pw = W / 2.0f, ph = rq.headingUp ? H / 2.0f + 130.0f : H / 2.0f;   // where the requested position is drawn
+  const float pw = W / 2.0f, ph = rq.headingUp ? H / 2.0f + MapRender::AHEAD_Y : H / 2.0f;   // where the requested position is drawn
   const float phi = rq.headingUp ? -rq.heading * (float)M_PI / 180.0f : 0.0f;   // map rotation (heading up)
   const float cs = cosf(phi), sn = sinf(phi);
   double fx, fy;
@@ -858,7 +865,16 @@ bool renderFrame(const MapRender::Req &rq) {
   }
   const int tx0 = (int)floor(fx + minX / scale), tx1 = (int)floor(fx + maxX / scale);
   const int ty0 = (int)floor(fy + minY / scale), ty1 = (int)floor(fy + maxY / scale);
-  if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > MAX_TILES) { s_err = "too many tiles"; return false; }
+  // Heading up the box around the turned picture has corners the picture never touches (up to 36 tiles, ~20 needed)
+  auto touches = [&](int tx, int ty) {
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int c = 0; c < 4; c++) {
+      const float wx = (float)((tx + (c & 1) - fx) * scale), wy = (float)((ty + (c >> 1) - fy) * scale);
+      const float x = pw + wx * cs - wy * sn, y = ph + wx * sn + wy * cs;
+      x0 = fminf(x0, x); x1 = fmaxf(x1, x); y0 = fminf(y0, y); y1 = fmaxf(y1, y);
+    }
+    return x1 >= 0 && x0 <= W && y1 >= 0 && y0 <= H;
+  };
   s_wantBuildings = zoom >= 15.0f;
 
   s_cv = s_img[s_back];
@@ -871,6 +887,7 @@ bool renderFrame(const MapRender::Req &rq) {
   const uint32_t miss0 = s_misses;
   for (int ty = ty0; ty <= ty1; ty++)
     for (int tx = tx0; tx <= tx1; tx++) {
+      if (nt >= MAX_TILES || !touches(tx, ty)) continue;
       const uint32_t m0 = s_misses;
       if (Tile *t = cachedTile(tz, tx, ty)) s_use[nt++] = t;
       if (aborted()) { endFrame(); return false; }   // superseded / closing (the tiles read so far stay cached)
@@ -923,7 +940,8 @@ bool renderFrame(const MapRender::Req &rq) {
   };
   overlay(s_rtLat, s_rtLon, s_rtN, s_rtCopy, 7.0f, rgb(38, 198, 218));
   overlay(s_trkLat, s_trkLon, s_trkN, s_trkCopy, 6.0f, rgb(255, 87, 34));
-  if (!aborted()) {
+  if (aborted()) { endFrame(); return false; }
+  {
     View views[MAX_TILES];
     for (int i = 0; i < nt; i++) views[i] = view((*s_use[i]));
     const uint32_t tl = millis();
@@ -949,7 +967,7 @@ bool renderFrame(const MapRender::Req &rq) {
   }
   s_lastTiles = nt;
   endFrame();
-  return true;
+  return !aborted();                       // never hand out half a picture
 }
 
 void task(void *) {
@@ -957,7 +975,8 @@ void task(void *) {
   s_mapOk = MapTiles::open(s_path);
   if (!s_mapOk) s_err = MapTiles::lastError();
   while (s_run && s_mapOk) {
-    if (!s_haveWant) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }
+    if (!s_haveWant) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)); continue; }
+    if (s_readyIdx >= 0) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }   // not taken yet: the free buffer is still on the screen
     MapRender::Req rq;
     portENTER_CRITICAL(&s_mux);
     rq = s_want;
@@ -1056,6 +1075,7 @@ void MapRender::request(const Req &r) {
   s_want.seq = ++s_seq;
   s_haveWant = true;
   portEXIT_CRITICAL(&s_mux);
+  if (s_task) xTaskNotifyGive(s_task);
 }
 
 bool MapRender::poll(const uint16_t **frame, Req *rendered) {
@@ -1076,6 +1096,8 @@ MapRender::Status MapRender::status() {
            s_task ? (uint32_t)uxTaskGetStackHighWaterMark(s_task) : 0, s_labelMs, s_labels, s_tilesMs, s_clearMs, s_sleeps,
            s_cache ? (uint32_t)(cacheBytes() >> 10) : 0, s_hits, s_misses, s_lastMisses };
 }
+
+void MapRender::setYield(bool on) { s_yield = on; }
 
 void MapRender::tune(int slicePx, int featN) {
   if (slicePx >= 0) s_slice = slicePx;
@@ -1116,7 +1138,7 @@ void MapRender::positionOfPixel(const Req &c, int x, int y, double &lon, double 
   const double scale = 256.0 * pow(2.0, zoom - tz);
   double cx, cy;
   lonlatToTile(c.lon, c.lat, tz, cx, cy);
-  const double pw = W / 2.0, ph = c.headingUp ? H / 2.0 + 130.0 : H / 2.0;
+  const double pw = W / 2.0, ph = c.headingUp ? H / 2.0 + AHEAD_Y : H / 2.0;
   const double phi = c.headingUp ? -c.heading * M_PI / 180.0 : 0.0;
   const double dX = x - pw, dY = y - ph;
   const double wx = dX * cos(phi) + dY * sin(phi), wy = -dX * sin(phi) + dY * cos(phi);   // inverse rotation
@@ -1147,7 +1169,7 @@ void MapRender::pixelOf(const Req &c, double lon, double lat, int &x, int &y) {
   double cx, cy, px, py;
   lonlatToTile(c.lon, c.lat, tz, cx, cy);
   lonlatToTile(lon, lat, tz, px, py);
-  const float pw = W / 2.0f, ph = c.headingUp ? H / 2.0f + 130.0f : H / 2.0f;
+  const float pw = W / 2.0f, ph = c.headingUp ? H / 2.0f + AHEAD_Y : H / 2.0f;
   const float phi = c.headingUp ? -c.heading * (float)M_PI / 180.0f : 0.0f;
   const double wx = (px - cx) * scale, wy = (py - cy) * scale;
   x = (int)lround(pw + wx * cos(phi) - wy * sin(phi));

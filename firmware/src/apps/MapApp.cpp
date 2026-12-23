@@ -3,8 +3,8 @@
 //  zoom buttons, a scale bar, the position marker and the recording trip drawn on it. The view follows
 //  the GPS position; dragging the map frees it (a button brings it back to the position). Without a GPS
 //  fix the view opens at the last known position. Rendering happens in the MapRender task; this file is
-//  the UI only. The picture is re-rendered when the view leaves the middle of it or the zoom changes; in
-//  between only the marker moves.
+//  the UI only. The picture is larger than the screen (MapRender::MARGIN): the view slides over it with the
+//  position or the finger, and a new one is rendered before its edge is reached or when the zoom changes.
 //  Navigation: saved places are pins with their names (the destination in red), the route being
 //  followed is drawn in cyan, a chip at the top shows the destination and distance (tap: Navigate)
 //  and a line leads from the position to a "go to" destination. A long press on the map offers to
@@ -30,7 +30,12 @@ namespace {
 constexpr const char *MAP_FILE = "/maps/israel.pmtiles";
 constexpr float ZOOMS[] = { 13.0f, 14.0f, 15.0f, 15.5f, 16.0f, 16.5f, 17.0f, 17.5f };
 constexpr int N_ZOOM = sizeof(ZOOMS) / sizeof(ZOOMS[0]);
-constexpr int RECENTRE_DX = 120, RECENTRE_DY = 170;          // px from the picture's centre that trigger a new render
+using MapRender::VIEW_W;
+using MapRender::VIEW_H;
+constexpr int SLIDE_MAX = MapRender::MARGIN;                  // how far the view can slide over the picture
+constexpr int RENDER_AT = SLIDE_MAX / 2;                      // slid this far: render the next one
+constexpr int SLIDE_MIN = 2;                                  // following: smaller steps are not worth a redraw
+constexpr uint32_t FRAME_POLL_MS = 40;
 constexpr int MARK = 44;                                      // marker object size
 constexpr int DRAG_MIN = 12;                                  // px before a touch counts as a drag
 constexpr uint32_t DRAG_UPDATE_MS = 120;                      // the picture follows the finger at most this often (full redraw ~0.2 s)
@@ -65,6 +70,9 @@ uint32_t s_lastReqMs = 0, s_lastTrackMs = 0, s_lastSaveMs = 0;
 // drag
 bool s_pressed = false, s_dragging = false;
 int s_startX = 0, s_startY = 0, s_dragX = 0, s_dragY = 0;
+int s_imgX = -SLIDE_MAX, s_imgY = -SLIDE_MAX;   // where the picture lies in the content area
+lv_timer_t *s_timer = nullptr;          // takes finished pictures
+String s_pendingTrip;                    // base path of a trip to show (set by mapAppShowTrip before the app opens)
 uint32_t s_dragMs = 0;
 
 void onDrawMarker(lv_event_t *e) {
@@ -99,10 +107,11 @@ void refreshTrack() {
   s_lastTrackMs = millis();
   if (s_showTrip) return;                              // a finished trip is already set
   if (!TripRecorder::recording()) { MapRender::setTrack(nullptr, nullptr, 0); return; }
-  float *lat = (float *)heap_caps_malloc(sizeof(float) * 1200, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   // not static: internal RAM is tight
+  constexpr int N = TripRecorder::TRACK_MAX;
+  float *lat = (float *)heap_caps_malloc(sizeof(float) * N * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   // not static: internal RAM is tight
   if (!lat) return;
-  float *lon = lat + 600;
-  const int n = TripRecorder::track(Settings::tripPath(), lat, lon, 600);
+  float *lon = lat + N;
+  const int n = TripRecorder::liveTrack(lat, lon);
   MapRender::setTrack(lat, lon, n > 1 ? n : 0);
   heap_caps_free(lat);
 }
@@ -143,14 +152,53 @@ void viewCentre(double &lon, double &lat) {
   lon = s_lon; lat = s_lat;
   if (s_headingUp || s_speedKmh < 8) return;
   const double mpp = MapRender::metersPerPixel(s_lat, ZOOMS[s_zoomIdx]);
-  const double ahead = fmin(100.0, s_speedKmh / 3.6 * 10.0 / mpp) * mpp;          // up to 100 px, ~10 s of travel
+  const double ahead = fmin(60.0, s_speedKmh / 3.6 * 10.0 / mpp) * mpp;           // up to 60 px, ~10 s of travel
   const double th = s_heading * M_PI / 180.0;
   lat += ahead * cos(th) / 110540.0;
   lon += ahead * sin(th) / (111320.0 * cos(s_lat * M_PI / 180.0));
 }
 
+// Slides the picture so that the view is where it should be. Returns how far that is from the picture's middle (px;
+// beyond SLIDE_MAX the picture does not reach: it stays at its edge until the next one is there).
+int slideView() {
+  if (!s_haveShown) return 0;
+  int px, py, tx = VIEW_W / 2, ty = VIEW_H / 2;
+  if (s_shown.headingUp && s_follow && s_havePos) {
+    MapRender::pixelOf(s_shown, s_lon, s_lat, px, py);
+    ty += MapRender::AHEAD_Y;
+  } else {
+    double lon, lat;
+    viewCentre(lon, lat);
+    MapRender::pixelOf(s_shown, lon, lat, px, py);
+  }
+  const int x = tx - px, y = ty - py;
+  const int far = max(abs(x + SLIDE_MAX), abs(y + SLIDE_MAX));
+  const bool edge = s_follow && s_havePos;                     // a dragged view stays where the finger left it
+  const int cx = edge ? constrain(x, -2 * SLIDE_MAX, 0) : x, cy = edge ? constrain(y, -2 * SLIDE_MAX, 0) : y;
+  if (abs(cx - s_imgX) >= SLIDE_MIN || abs(cy - s_imgY) >= SLIDE_MIN) {
+    s_imgX = cx; s_imgY = cy;
+    lv_obj_set_pos(s_ui.img, cx, cy);
+  }
+  return far;
+}
+
+void placeMarker() {
+  bool in = false;
+  if (s_havePos && s_haveShown) {
+    int px, py;
+    MapRender::pixelOf(s_shown, s_lon, s_lat, px, py);
+    const int x = px - MARK / 2 + s_imgX + (s_dragging ? s_dragX : 0), y = py - MARK / 2 + s_imgY + (s_dragging ? s_dragY : 0);
+    in = x > -MARK && x < VIEW_W && y > -MARK && y < VIEW_H;
+    static int lx = 0, ly = 0;
+    static float lh = -1;
+    const float h = s_heading - (s_shown.headingUp ? s_shown.heading : 0.0f);
+    if (in && (x != lx || y != ly || fabsf(h - lh) >= 2)) { lx = x; ly = y; lh = h; lv_obj_set_pos(s_ui.marker, x, y); lv_obj_invalidate(s_ui.marker); }
+  }
+  lv_obj_set_hidden(s_ui.marker, !in);
+}
+
 void requestRender() {
-  if (!s_haveView || !MapRender::running()) return;
+  if (!s_haveView || !MapRender::running() || s_pendingTrip.length()) return;
   refreshTrack();
   MapRender::Req r;
   viewCentre(r.lon, r.lat);
@@ -261,29 +309,31 @@ void onImg(lv_event_t *e) {
     s_dragX = dx; s_dragY = dy;
     if (millis() - s_dragMs >= DRAG_UPDATE_MS) {              // move the picture (a full redraw: not on every touch sample)
       s_dragMs = millis();
-      lv_obj_set_pos(s_ui.img, dx, dy);
+      lv_obj_set_pos(s_ui.img, s_imgX + dx, s_imgY + dy);
+      placeMarker();
     }
   } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-    if (s_pressed && s_dragging && s_haveShown && !s_shown.headingUp) {
-      lv_obj_set_pos(s_ui.img, s_dragX, s_dragY);
-      double lon, lat;
-      MapRender::positionAt(s_shown, -s_dragX, -s_dragY, lon, lat);   // the picture moved right = the view centre moved left
-      s_vLon = lon; s_vLat = lat; s_haveView = true;
+    if (s_pressed && s_dragging && s_haveShown) {
+      s_dragging = false;
+      s_imgX += s_dragX; s_imgY += s_dragY;                    // stays where the finger left it, also past the edge
+      lv_obj_set_pos(s_ui.img, s_imgX, s_imgY);
+      MapRender::positionOfPixel(s_shown, VIEW_W / 2 - s_imgX, VIEW_H / 2 - s_imgY, s_vLon, s_vLat);
+      s_haveView = true;
       s_follow = false;
-      requestRender();
+      placeMarker();
+      if (max(abs(s_imgX + SLIDE_MAX), abs(s_imgY + SLIDE_MAX)) > RENDER_AT) requestRender();
     }
     s_pressed = false; s_dragging = false;
   }
 }
 
-String s_pendingTrip;                    // base path of a trip to show (set by mapAppShowTrip before the app opens)
-
 // Shows a finished trip: its track is drawn and the view is fitted to it
-void showTrip(const String &base) {
-  float *buf = (float *)heap_caps_malloc(sizeof(float) * 1200, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!buf) return;
-  float *lat = buf, *lon = buf + 600;
-  const int n = TripRecorder::track(base, lat, lon, 600);
+// (read from the card in the background: called by update() until it is there).
+void showTrip() {
+  const float *lat, *lon;
+  const int n = TripRecorder::trackAsync(s_pendingTrip.c_str(), &lat, &lon);
+  if (n < 0) return;
+  s_pendingTrip = "";
   if (n >= 2) {
     float la0 = lat[0], la1 = lat[0], lo0 = lon[0], lo1 = lon[0];
     for (int i = 1; i < n; i++) { la0 = fminf(la0, lat[i]); la1 = fmaxf(la1, lat[i]); lo0 = fminf(lo0, lon[i]); lo1 = fmaxf(lo1, lon[i]); }
@@ -299,7 +349,6 @@ void showTrip(const String &base) {
     s_showTrip = true;
     MapRender::setTrack(lat, lon, n);
   }
-  heap_caps_free(buf);
 }
 
 lv_obj_t *button(lv_obj_t *p, const char *text, int x, int y, lv_event_cb_t cb, void *user) {
@@ -315,6 +364,27 @@ lv_obj_t *button(lv_obj_t *p, const char *text, int x, int y, lv_event_cb_t cb, 
   return b;
 }
 
+// A finished picture? Taken at once, except under a finger that is dragging the old one.
+void takeFrame(lv_timer_t *) {
+  const uint16_t *frame = nullptr;
+  MapRender::Req rq;
+  if (!s_started || s_dragging || !MapRender::poll(&frame, &rq)) return;
+  s_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+  s_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+  s_dsc.header.flags = 0;
+  s_dsc.header.w = MapRender::W;
+  s_dsc.header.h = MapRender::H;
+  s_dsc.header.stride = MapRender::W * 2;
+  s_dsc.data_size = MapRender::W * MapRender::H * 2;
+  s_dsc.data = (const uint8_t *)frame;
+  lv_image_set_src(s_ui.img, &s_dsc);
+  lv_obj_invalidate(s_ui.img);
+  s_shown = rq;
+  s_haveShown = true;
+  slideView();
+  placeMarker();
+}
+
 void create(lv_obj_t *content) {
   s_ui = Ui();
   s_haveShown = false;
@@ -325,7 +395,8 @@ void create(lv_obj_t *content) {
   lv_obj_set_style_clip_corner(content, true, 0);
   lv_obj_set_scrollable(content, false);
   s_ui.img = lv_image_create(content);
-  lv_obj_set_pos(s_ui.img, 0, 0);
+  s_imgX = s_imgY = -SLIDE_MAX;
+  lv_obj_set_pos(s_ui.img, s_imgX, s_imgY);
   lv_obj_set_size(s_ui.img, MapRender::W, MapRender::H);
   lv_obj_set_clickable(s_ui.img, true);
   lv_obj_set_scrollable(s_ui.img, false);
@@ -414,7 +485,7 @@ void create(lv_obj_t *content) {
   s_haveView = Settings::lastPos(s_vLat, s_vLon);
   s_started = MapRender::begin(MAP_FILE);
   if (!s_started) lv_label_set_text(s_ui.status, "Map unavailable (out of memory)");
-  else if (s_pendingTrip.length()) { showTrip(s_pendingTrip); s_pendingTrip = ""; }
+  else if (s_pendingTrip.length()) showTrip();
   else if (s_havePlace) {                                       // Places > Show on map
     s_vLat = s_placeLat; s_vLon = s_placeLon; s_haveView = true;
     s_follow = false;
@@ -422,12 +493,13 @@ void create(lv_obj_t *content) {
   }
   s_havePlace = false;
   if (s_started) refreshNavOverlays();
+  s_timer = lv_timer_create(takeFrame, FRAME_POLL_MS, nullptr);
   s_lastSaveMs = millis();
 }
 
 // Segment (x0,y0)-(x1,y1) clipped to the box around the picture (Liang-Barsky): false = outside
 bool clipLine(double &x0, double &y0, double &x1, double &y1) {
-  const double m = 40, xmin = -m, ymin = -m, xmax = MapRender::W + m, ymax = MapRender::H + m;
+  const double m = 40, xmin = -m, ymin = -m, xmax = VIEW_W + m, ymax = VIEW_H + m;
   double t0 = 0, t1 = 1;
   const double dx = x1 - x0, dy = y1 - y0;
   const double P[4] = { -dx, dx, -dy, dy }, Q[4] = { x0 - xmin, xmax - x0, y0 - ymin, ymax - y0 };
@@ -462,7 +534,7 @@ void updateNav() {
       int ax, ay, bx, by;
       MapRender::pixelOf(s_shown, s_lon, s_lat, ax, ay);
       MapRender::pixelOf(s_shown, st.destLon, st.destLat, bx, by);
-      const int ox = lv_obj_get_x(s_ui.img), oy = lv_obj_get_y(s_ui.img);
+      const int ox = s_imgX + (s_dragging ? s_dragX : 0), oy = s_imgY + (s_dragging ? s_dragY : 0);
       double x0 = ax + ox, y0 = ay + oy, x1 = bx + ox, y1 = by + oy;
       if (clipLine(x0, y0, x1, y1)) {
         s_linePts[0].x = (lv_value_precise_t)x0; s_linePts[0].y = (lv_value_precise_t)y0;
@@ -507,25 +579,11 @@ void update() {
   if (fix && d.speedValid) snprintf(b, sizeof(b), "%.0f km/h", d.speedKmh);
   else b[0] = 0;
   Apps::setText(s_ui.speed, b);
+  lv_obj_set_hidden(s_ui.speed, !b[0]);                         // no empty box
   lv_obj_set_hidden(s_ui.follow, s_follow || !s_havePos);
 
-  // a finished picture?
-  const uint16_t *frame = nullptr;
-  MapRender::Req rq;
-  if (MapRender::poll(&frame, &rq)) {
-    s_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    s_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    s_dsc.header.flags = 0;
-    s_dsc.header.w = MapRender::W;
-    s_dsc.header.h = MapRender::H;
-    s_dsc.header.stride = MapRender::W * 2;
-    s_dsc.data_size = MapRender::W * MapRender::H * 2;
-    s_dsc.data = (const uint8_t *)frame;
-    lv_obj_set_pos(s_ui.img, 0, 0);                             // a dragged picture snaps to its new place
-    lv_image_set_src(s_ui.img, &s_dsc);
-    s_shown = rq;
-    s_haveShown = true;
-  }
+  if (s_pendingTrip.length()) showTrip();
+  const int slid = s_dragging ? 0 : slideView();
 
   if (s_started && (Places::revision() != s_pinRev || Navigator::revision() != s_navRev)) {   // pins / route changed
     refreshNavOverlays();
@@ -539,34 +597,18 @@ void update() {
     bool need = !s_haveShown;
     if (s_haveShown) {
       if (s_shown.zoom != ZOOMS[s_zoomIdx]) need = true;
-      else if (s_follow && s_havePos) {
-        int x, y;
-        MapRender::pixelOf(s_shown, s_lon, s_lat, x, y);
-        const int cx = MapRender::W / 2, cy = s_shown.headingUp ? MapRender::H / 2 + 130 : MapRender::H / 2;
-        if (s_shown.headingUp) {
-          float dh = fabsf(s_heading - s_shown.heading);
-          if (dh > 180) dh = 360 - dh;
-          need = abs(x - cx) > 70 || abs(y - cy) > 90 || (dh > 12 && millis() - s_lastReqMs > 2500);
-        } else {
-          need = abs(x - cx) > RECENTRE_DX || abs(y - cy) > RECENTRE_DY;
-        }
+      else if (slid > RENDER_AT) need = true;
+      else if (s_follow && s_havePos && s_shown.headingUp) {
+        float dh = fabsf(s_heading - s_shown.heading);
+        if (dh > 180) dh = 360 - dh;
+        need = dh > 12 && millis() - s_lastReqMs > 2500;
       }
       if (!need && TripRecorder::recording() && s_follow && !s_showTrip && millis() - s_lastTrackMs > TRACK_REFRESH_MS) need = true;   // the trace grows
     }
     if (need) requestRender();
   }
-  if (s_haveShown) {                                            // marker follows the position over the picture
-    bool in = false;
-    if (s_havePos) {
-      int px, py;
-      MapRender::pixelOf(s_shown, s_lon, s_lat, px, py);
-      const int x = px - MARK / 2 + lv_obj_get_x(s_ui.img), y = py - MARK / 2 + lv_obj_get_y(s_ui.img);
-      in = x > -MARK && x < MapRender::W && y > -MARK && y < MapRender::H;
-      if (in) { lv_obj_set_pos(s_ui.marker, x, y); lv_obj_invalidate(s_ui.marker); }
-    }
-    lv_obj_set_hidden(s_ui.marker, !in);
-    updateScale(s_shown.lat);
-  }
+  placeMarker();
+  if (s_haveShown) updateScale(s_shown.lat);
 
   if (!st.mapOk) {
     if (st.error[0]) { char m[96]; snprintf(m, sizeof(m), "No map on the card\n(%s)", st.error); Apps::setText(s_ui.status, m); }
@@ -581,6 +623,7 @@ void update() {
 
 void destroy() {
   NavUi::keyboardClose();
+  if (s_timer) { lv_timer_delete(s_timer); s_timer = nullptr; }
   if (s_started) MapRender::end();                              // frees the picture buffers and tile caches (~2 MB PSRAM)
   MapRender::setTrack(nullptr, nullptr, 0);
   s_started = false;

@@ -14,6 +14,7 @@
 
 bool SdLog::begin(const Pins &pins, uint32_t spiHz, int maxAttempts) {
   _pins = pins;
+  _spiHz = spiHz;
   for (_attempts = 1; _attempts <= maxAttempts; _attempts++) {
     SPI.begin(_pins.sck, _pins.miso, _pins.mosi, _pins.cs);
     // 10 open files: session CSV+NMEA, trip (2), summaries, replay, list/dump.
@@ -90,6 +91,43 @@ uint8_t SdLog::wakeUpCard() {
   delay(10);
   return r1;
 }
+// The card stopped taking data (pulled and put back, a bad contact, an SPI error): every file on it is dead. Close them,
+// mount again and go on in the same files. Writer task only; the card stays locked meanwhile.
+bool SdLog::remount() {
+  if (_rmBusy || _statBusy || _wBusy) return false;      // a background job is on the card: at the next try
+  const uint32_t t0 = millis();
+  lockCard();
+  const bool session = (bool)_csv || (bool)_nmea || _logging;
+  if (_csv) _csv.close();
+  if (_nmea) _nmea.close();
+  for (File &f : _aux) if (f) f.close();
+  for (int i = 0; i < READERS; i++) { if (_reader[i]) _reader[i].close(); _readerPath[i] = ""; }
+  SD.end();
+  SPI.end();
+  _pdrv = -1;
+  wakeUpCard();
+  SPI.begin(_pins.sck, _pins.miso, _pins.mosi, _pins.cs);
+  if (_failStreak && _spiHz > 10000000) _spiHz = 10000000;     // it failed at full speed: slower from now on
+  const bool ok = SD.begin(_pins.cs, SPI, _spiHz, "/sd", 10) && SD.cardType() != CARD_NONE;
+  if (ok) {
+    if (session) {
+      char p[48];
+      if (!SD.exists(_dir)) SD.mkdir(_dir);              // another card
+      snprintf(p, sizeof(p), "%s/%s.CSV", _dir, _session);
+      _csv = SD.open(p, FILE_APPEND);
+      snprintf(p, sizeof(p), "%s/%s.NMEA", _dir, _session);
+      _nmea = SD.open(p, FILE_APPEND);
+    }
+    for (int i = 0; i < AUX_FILES; i++)
+      if (_auxUsed[i] && _auxPath[i][0]) { _aux[i] = SD.open(_auxPath[i], FILE_APPEND); _auxFailed[i] = !_aux[i]; }
+    _remounts++;
+    _failStreak = 0;
+  }
+  unlockCard();
+  Serial.printf("[SD] card mounted again: %s (%u ms)\n", ok ? "ok" : "FAILED", (unsigned)(millis() - t0));
+  return ok;
+}
+
 // ---- session files ----------------------------------------------------------
 
 // Next session number: kept in NVS and claimed at boot, the files are then created by the writer task once the boot
@@ -217,13 +255,17 @@ void SdLog::NmeaSink::drain() {
 
 void SdLog::writeNmea(const uint8_t *data, size_t n) {
   if (!_nmea) { _dropped += n; return; }
-  if (_nmea.write(data, n) != n) _errors++;
+  const bool ok = _nmea.write(data, n) == n;
+  noteWrite(ok);
+  if (!ok) _errors++;
   else _nmeaBytes += n;
 }
 
 void SdLog::writeCsv(const uint8_t *data, size_t n) {
   if (!_csv) { _dropped += n; return; }
-  if (_csv.write(data, n) != n) _errors++;
+  const bool ok = _csv.write(data, n) == n;
+  noteWrite(ok);
+  if (!ok) _errors++;
 }
 
 void SdLog::flushAll() {
@@ -285,6 +327,32 @@ bool SdLog::writeFile(const char *path, const uint8_t *data, size_t n) {
   return ok;
 }
 
+// Replaces a file so that a power cut never leaves half of it: the new content goes to "<path>.tmp" first and takes the
+// real name only once it is complete. Interrupted between the two renames -> recoverFile() at the next start.
+bool SdLog::writeFileSafe(const char *path, const char *text) {
+  if (!_mounted) return false;
+  const String tmp = String(path) + ".tmp";
+  const size_t n = strlen(text);
+  if (!writeFile(tmp.c_str(), (const uint8_t *)text, n)) return false;
+  if (fileSize(tmp.c_str()) != (int32_t)n) return false;
+  lockCard();
+  if (SD.exists(path)) SD.remove(path);
+  const bool ok = SD.rename(tmp.c_str(), path);
+  unlockCard();
+  return ok;
+}
+
+// After a power cut inside writeFileSafe(): the old file is already gone, the new one is complete under its .tmp name.
+bool SdLog::recoverFile(const char *path) {
+  if (!_mounted) return false;
+  const String tmp = String(path) + ".tmp";
+  lockCard();
+  const bool ok = !SD.exists(path) && SD.exists(tmp.c_str()) && SD.rename(tmp.c_str(), path);
+  unlockCard();
+  if (ok) Serial.printf("[SD] %s recovered (the last save was interrupted)\n", path);
+  return ok;
+}
+
 bool SdLog::readFile(const char *path, String &out, size_t maxBytes) {
   out = "";
   if (!_mounted) return false;
@@ -329,7 +397,7 @@ int SdLog::readChunk(const char *path, uint32_t offset, uint8_t *buf, size_t n) 
 
 int SdLog::readAt(const char *path, uint32_t offset, uint8_t *buf, size_t n, uint32_t *size, int slot) {
   if (!_mounted) return -1;
-  slot &= 1;
+  if (slot < 0 || slot >= READERS) return -1;
   File &rd = _reader[slot];
   lockCard();
   if (!rd || _readerPath[slot] != path) {
@@ -347,8 +415,7 @@ int SdLog::readAt(const char *path, uint32_t offset, uint8_t *buf, size_t n, uin
 }
 
 void SdLog::readerClose(int slot) {
-  slot &= 1;
-  if (!_reader[slot]) return;
+  if (slot < 0 || slot >= READERS || !_reader[slot]) return;
   lockCard();
   _reader[slot].close();
   _readerPath[slot] = "";
@@ -447,7 +514,7 @@ void SdLog::auxClose(int slot) {
   _auxPath[slot][0] = 0;
   if (_writer) {                                 // queued: closed after its lines, without waiting here
     const uint8_t rec[3] = { (uint8_t)slot, 0xFF, 0xFF };
-    while (xStreamBufferSpacesAvailable(_auxStream) < 3) delay(1);
+    for (int i = 0; i < 2000 && xStreamBufferSpacesAvailable(_auxStream) < 3; i++) delay(1);   // a stalled card: at most 2 s
     xStreamBufferSend(_auxStream, rec, 3, 0);
     return;
   }
@@ -465,15 +532,17 @@ bool SdLog::auxFlushWait(uint32_t ms) {
   return xStreamBufferBytesAvailable(_auxStream) == 0;
 }
 
-void SdLog::writeAuxRecords() {
+// One queued record (writer task, card locked); false = the queue is empty
+bool SdLog::writeAuxRecord() {
   static uint8_t data[512];
   uint8_t hdr[3];
-  while (xStreamBufferReceive(_auxStream, hdr, 3, 0) == 3) {
+  if (xStreamBufferReceive(_auxStream, hdr, 3, 0) != 3) return false;
+  {
     const int slot = hdr[0] < AUX_FILES ? hdr[0] : 0;
     const uint16_t len = hdr[1] | (hdr[2] << 8);
     if (len == 0xFFFF) {                         // close
       if (_aux[slot]) { _aux[slot].flush(); _aux[slot].close(); }
-      continue;
+      return true;
     }
     if (len == 0xFFFE) {                         // open: 1 byte length + path
       uint8_t plen = 0;
@@ -486,13 +555,14 @@ void SdLog::writeAuxRecords() {
       if (_aux[slot]) { _aux[slot].flush(); _aux[slot].close(); }
       _aux[slot] = SD.open(path, FILE_APPEND);
       if (!_aux[slot]) { _errors++; _auxFailed[slot] = true; }
-      continue;
+      return true;
     }
     size_t got = 0;
     for (int tries = 0; got < len && got < sizeof(data) && tries < 20; tries++)
       got += xStreamBufferReceive(_auxStream, data + got, min<size_t>(len, sizeof(data)) - got, pdMS_TO_TICKS(10));
-    if (_aux[slot] && _aux[slot].write(data, got) != got) _errors++;
+    if (_aux[slot] && _aux[slot].write(data, got) != got) { _errors++; _auxFailed[slot] = true; }
   }
+  return true;
 }
 
 bool SdLog::lockCard() {
@@ -522,7 +592,7 @@ bool SdLog::startWriter(uint32_t flushMs, int core, int priority) {
   _flushMs = flushMs;
   flushAll();                                  // everything so far is on the card
   _writer = true;                              // from now on only the task touches the files
-  if (xTaskCreatePinnedToCore(writerTask, "sdlog", 4096, this, priority, nullptr, core) != pdPASS) {
+  if (xTaskCreatePinnedToCore(writerTask, "sdlog", 5120, this, priority, nullptr, core) != pdPASS) {
     _writer = false;
     return false;
   }
@@ -540,21 +610,28 @@ void SdLog::writerLoop() {
   }
   uint32_t lastFlush = millis();
   for (;;) {
+    // The card is locked per write, not for the whole round: a reader (map, trip list) waits for one write at most.
     size_t n = xStreamBufferReceive(_nmeaStream, chunk, sizeof(chunk), pdMS_TO_TICKS(100));
-    lockCard();
     while (n) {
+      lockCard();
       writeNmea(chunk, n);
+      unlockCard();
       n = xStreamBufferReceive(_nmeaStream, chunk, sizeof(chunk), 0);
     }
-    while ((n = xStreamBufferReceive(_csvStream, chunk, sizeof(chunk), 0)) > 0) writeCsv(chunk, n);
-    writeAuxRecords();
+    while ((n = xStreamBufferReceive(_csvStream, chunk, sizeof(chunk), 0)) > 0) { lockCard(); writeCsv(chunk, n); unlockCard(); }
+    for (bool more = true; more;) { lockCard(); more = writeAuxRecord(); unlockCard(); }
+    const bool dead = _failStreak >= 3 || (_logging && (!_csv || !_nmea));
+    if ((_remountReq || dead) && (_remountReq || millis() - _remountMs > (_failStreak > 200 ? 60000u : 15000u))) {
+      _remountReq = false;
+      remount();
+      _remountMs = millis();
+    }
     if (millis() - lastFlush >= _flushMs) {
       lastFlush = millis();
-      if (_csv) _csv.flush();
-      if (_nmea) _nmea.flush();
-      for (File &f : _aux) if (f) f.flush();
+      File *files[2 + AUX_FILES] = { &_csv, &_nmea };
+      for (int i = 0; i < AUX_FILES; i++) files[2 + i] = &_aux[i];
+      for (File *f : files) { lockCard(); if (*f) f->flush(); unlockCard(); }
     }
-    unlockCard();
   }
 }
 
@@ -889,6 +966,7 @@ void SdLog::removeTask(void *self) {
   s._rmFailed = !ok;
   Serial.printf("[SD] delete %s: %s, %u item(s) in %u ms\n", s._rmPath, ok ? "ok" : "FAILED", (unsigned)s._rmCount,
                 (unsigned)(millis() - t0));
+  s._rmRuns = s._rmRuns + 1;
   s._rmBusy = false;
   vTaskDelete(nullptr);
 }
@@ -956,7 +1034,7 @@ void SdLog::writeTask(void *self) {
   SdLog &s = *(SdLog *)self;
   String dir = s._wPath;
   dir = dir.substring(0, max(dir.lastIndexOf('/'), 0));
-  const bool ok = (!dir.length() || s.mkdirs(dir.c_str())) && s.writeFile(s._wPath, s._wData.c_str());
+  const bool ok = (!dir.length() || s.mkdirs(dir.c_str())) && s.writeFileSafe(s._wPath, s._wData.c_str());
   s._wFailed = !ok;
   s._wBusy = false;
   vTaskDelete(nullptr);

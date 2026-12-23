@@ -29,11 +29,11 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 |---|---|
 | `GpsLink`, `GpsParser`, `Location` | UART → NMEA sentences with checksum and link statistics → `GpsData`; `Location::snapshot()` applies the fix rule and is what every app reads |
 | `GpsConfig` | Configures the GPS module over UBX at every start (GPS + Galileo, NMEA 4.1), verified and reverted on failure |
-| `TripRecorder` | Samples a trip once per second (a point when moved ≥ 3 m or every 10 s), writes GPX / CSV / JSON summary, survives a reset |
+| `TripRecorder` | Samples a trip once per second (a point when moved ≥ 3 m or every 10 s), writes GPX / CSV / JSON summary, survives a reset; the trip list is read once in the background and kept in PSRAM |
 | `Places` | Up to 50 saved points in PSRAM, mirrored to `/data/places.json` (written in the background ~1 s after a change; a hand-edited file is read at start-up) |
 | `Navigator` | Guidance to a point (straight line) or along a recorded trip (nearest point on the route, a look-ahead point 40 m further for the arrow, off-route at 45 m with hysteresis, arrival at 25 m); ETA from the smoothed speed; events for the shell's toasts; resumed after a reset (NVS) |
 | `Odometer` | The Drive dashboard's trip computer (distance, moving time, top speed since its reset), RAM only |
-| `SdLog` | SD session logging (NMEA + CSV per boot) through a writer task; card access is serialized by one mutex; recovery of interrupted writes |
+| `SdLog` | SD session logging (NMEA + CSV per boot) through a writer task; card access is serialized by one mutex; files replaced safely (write aside, check, rename); recovery of interrupted writes; mounts the card again when it stops taking data |
 | `Storage` | Read access to the card for the apps: listing, usage, background delete and statistics, a second long-lived file handle for the map |
 | `MapTiles`, `MapRender` | The offline map (below) |
 | `WifiService`, `WebService` | Station and access point, mDNS, the web page and its JSON API (status, location, trips, places, navigation), GPX/CSV download, static files and range requests for the phone map. Commands from the phone (add / delete a place, go to, stop) are handed to the UI loop through one slot and answered once it ran them |
@@ -43,7 +43,9 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 
 ## Display path
 
-The LCD scans two 8-row **bounce buffers** in internal RAM; the esp_lcd driver refills each from the current PSRAM framebuffer by CPU copy, about 0.4 ms before it is needed. LVGL never draws into the buffer that is being scanned: it renders into the hidden framebuffer and asks the driver to switch; the driver takes the switch at the refill that wraps to row 0, so a frame is never shown half old, half new. The LCD DMA channel has the highest GDMA priority so memory copies and SPI cannot shift the picture. (Without bounce buffers the firmware can also flip pages itself by retargeting the DMA descriptor chain: `LCD_BOUNCE_LINES 0`.)
+The LCD scans two 8-row **bounce buffers** in internal RAM; `RgbPanel` refills each from the current PSRAM framebuffer by CPU copy; there is one strip time (0.41 ms) for it. LVGL never draws into the buffer that is being scanned: it renders into the hidden framebuffer and asks for a switch, which is taken at the refill that wraps to row 0, so a frame is never shown half old, half new. The LCD DMA channel has the highest GDMA priority so memory copies and SPI cannot shift the picture. (Without bounce buffers the firmware can also flip pages itself by retargeting the DMA descriptor chain: `LCD_BOUNCE_LINES 0`.)
+
+**Dancing stripes (fixed in 0.8.0).** esp_lcd (IDF 5.5.4, restart-in-vsync) chooses the strip to refill by counting DMA interrupts and never resets the count. One refill longer than a strip merges two interrupts; from then on it refills the strip that is being shown, and old rows stay visible as moving stripes at the bottom of the portrait picture until the next slip. NAV-1 therefore runs the driver without framebuffers (`no_fb`) and does the refill itself: the strip follows from the position in the frame, a merged interrupt is repaired within that frame, and every refill is checked against the DMA position (`refills` on the console: strips shown with old rows, slips, copy times). The map renderer waits while a refill runs, so it no longer slows the copy. Measured during continuous map drawing: 0 bad strips in ≈ 16 500 per run; without the wait and with few pauses 281 of 16 510.
 
 **Portrait.** The panel is 800 × 480, the UI is 480 × 800. LVGL renders 16-row strips in *partial* mode into a small internal-RAM buffer; the flush callback rotates each strip into the hidden panel framebuffer (16-row blocks so the source stays in the data cache and the destination is written in whole cache lines). LVGL's sync callback copies the areas the hidden buffer is missing from the shown one. Rotating inside the refill interrupt was measured and rejected — it needs more time than the refill has. Measured costs: an app opens in ≈ 0.4 s, a full-screen frame takes ≈ 0.2 s, and the refill timing stays clean (no refill later than 0.6 ms in repeated runs).
 
@@ -51,12 +53,12 @@ The LCD scans two 8-row **bounce buffers** in internal RAM; the esp_lcd driver r
 
 | State | Internal free | Largest block |
 |---|---|---|
-| Idle after boot (Wi-Fi and Bluetooth off) | 166 KB | 123 KB |
+| Idle after boot (Wi-Fi and Bluetooth off), v0.8.0 | 154 KB | 111 KB |
 | Map open | 165 KB | 123 KB |
 | Wi-Fi connected | 107 KB | 67 KB |
 | Wi-Fi, web page and map tiles served, Map open | 104 KB (lowest 98) | 63 KB |
-| Wi-Fi + hotspot | 100 KB | 55 KB |
-| Wi-Fi + hotspot + Bluetooth | 54 KB | 30 KB |
+| Wi-Fi + hotspot, v0.8.0 | 91 KB | 49 KB |
+| Wi-Fi + hotspot + Bluetooth, v0.8.0 | 45 KB | 30 KB |
 | Wi-Fi + Bluetooth | 61 KB | 30 KB |
 | Wi-Fi + Bluetooth + Map + web load + Wi-Fi scan | 58 KB (lowest 51) | 30 KB |
 
@@ -70,7 +72,7 @@ Wi-Fi takes ~60 KB when it connects (driver, the web server task); switched off 
 
 `MapTiles` reads a **PMTiles v3** archive (Protomaps basemap, Mapbox Vector Tiles, gzip) from the SD card with random reads: header and root directory once, leaf directories and tiles on demand. Tiles are inflated in 8 KB slices with the ROM inflater.
 
-`MapRender` runs in a low-priority task with a 32 KB PSRAM stack. For a requested centre, zoom and heading it picks the tiles under the (possibly rotated) picture, indexes the layers it needs (earth, land use, land cover, water, buildings, roads) without building feature lists, and draws into a 480 × 688 RGB565 picture: polygon fill with an active-edge scanline, thick polylines as quads with round joints, roads in class order with casings. Rendering is double-buffered — the app swaps the finished picture in and only repaints the marker in between. Read, inflated and indexed tiles stay in a **tile cache** (PSRAM, up to 2 MB, least recently used out first), so a pan, or a zoom step between 15 and 17.5 (all drawn from zoom-15 tiles), draws without touching the card. The work is throttled (a tick of sleep per 6000 drawn pixels / 192 features / 8 KB inflated) so the PSRAM traffic of the renderer rarely delays the panel refill (a late refill is a one-frame smear at the left edge; measured: 3 of 3415 frames during continuous rendering; the old 1500 / 96 had 1 of 4828 at twice the drawing time; `map tune` changes both).
+`MapRender` runs in a low-priority task with a 32 KB PSRAM stack. For a requested centre, zoom and heading it picks the tiles under the (possibly rotated) picture, indexes the layers it needs (earth, land use, land cover, water, buildings, roads) without building feature lists, and draws into a 640 × 848 RGB565 picture (80 px more than the screen on every side, so the view slides with you between renders): polygon fill with an active-edge scanline, thick polylines as quads with round joints, roads in class order with casings. Rendering is double-buffered — the app swaps the finished picture in and only repaints the marker in between. Read, inflated and indexed tiles stay in a **tile cache** (PSRAM, up to 1.5 MB, least recently used out first), so a pan, or a zoom step between 15 and 17.5 (all drawn from zoom-15 tiles), draws without touching the card. The work is throttled (it waits while a screen strip is refilled, and sleeps a tick per 24000 drawn pixels / 768 features / 8 KB inflated; `map tune` changes both).
 
 **Labels.** After the roads, `MapRender` draws street and place names on top, with a dark halo. Names come from the tiles (`name:he`, else `name`, else `name:en`). `MapFont` holds two small bitmap fonts (13 and 17 px, 4-bit alpha, Hebrew + ASCII, generated by `tools/scripts/mapfont.py` from Rubik) and a minimal bidirectional layout: Hebrew runs right to left, digits and Latin left to right. Street names are rotated along the straightest stretch of the road near its middle (never upside down) and a label is dropped if its box would overlap one already placed or the same name was placed nearby; place names are horizontal and have priority. Names in a script the font does not contain (Arabic) are skipped.
 

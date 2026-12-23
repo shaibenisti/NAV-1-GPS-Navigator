@@ -43,6 +43,7 @@ float s_northDeg = 0;                    // where north is on the dial (0 = up)
 bool s_relative = false;
 TripRecorder::Summary *s_trips = nullptr;   // PSRAM while the trip list is shown
 int s_tripCount = 0;
+uint32_t s_tripRev = 0;                      // TripRecorder revision the shown list was built from
 
 lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text = "") {
   lv_obj_t *l = lv_label_create(parent);
@@ -113,12 +114,11 @@ void onGoPlace(lv_event_t *) { Shell::switchApp("Places"); }
 void onTrip(lv_event_t *e) {
   const int i = (int)(intptr_t)lv_event_get_user_data(e);
   if (!s_trips || i < 0 || i >= s_tripCount) return;
-  Navigator::follow(s_trips[i].base, s_trips[i].title.c_str());
+  Navigator::follow(s_trips[i].base, s_trips[i].title);
 }
 
 void freeTrips() {
   if (!s_trips) return;
-  for (int i = 0; i < MAX_TRIPS; i++) s_trips[i].~Summary();
   heap_caps_free(s_trips);
   s_trips = nullptr;
   s_tripCount = 0;
@@ -129,15 +129,15 @@ void buildTripList() {
   freeTrips();
   s_trips = (TripRecorder::Summary *)heap_caps_malloc(sizeof(TripRecorder::Summary) * MAX_TRIPS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_trips) return;
-  for (int i = 0; i < MAX_TRIPS; i++) new (&s_trips[i]) TripRecorder::Summary();
+  s_tripRev = TripRecorder::revision();
   s_tripCount = TripRecorder::list(s_trips, MAX_TRIPS);
-  if (!s_tripCount) label(s_ui.tripList, &lv_font_montserrat_16, 0xBBBBBB, "No recorded trips yet (Trips > Record).");
+  if (!s_tripCount) label(s_ui.tripList, &lv_font_montserrat_16, 0xBBBBBB, TripRecorder::loading() ? "Reading the trips..." : "No recorded trips yet (Trips > Record).");
   for (int i = 0; i < s_tripCount; i++) {
     const TripRecorder::Summary &t = s_trips[i];
     lv_obj_t *b = lv_button_create(s_ui.tripList);
     lv_obj_set_size(b, lv_pct(100), 56);
     lv_obj_add_event_cb(b, onTrip, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-    lv_obj_align(label(b, &lv_font_montserrat_20, 0xFFFFFF, t.title.c_str()), LV_ALIGN_TOP_LEFT, 0, -6);
+    lv_obj_align(label(b, &lv_font_montserrat_20, 0xFFFFFF, t.title), LV_ALIGN_TOP_LEFT, 0, -6);
     char s[48];
     snprintf(s, sizeof(s), "%.2f km", t.distanceKm);
     lv_obj_align(label(b, &lv_font_montserrat_14, 0xE0E0E0, s), LV_ALIGN_BOTTOM_LEFT, 0, 6);
@@ -283,6 +283,7 @@ void create(lv_obj_t *content) {
 
 void update() {
   if (Navigator::revision() != s_rev) refreshMode();
+  else if (!Navigator::active() && TripRecorder::revision() != s_tripRev) buildTripList();   // read / changed meanwhile
   if (Navigator::active()) updateNav();
 }
 

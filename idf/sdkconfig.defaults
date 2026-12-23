@@ -4234,3 +4234,11 @@ CONFIG_LWIP_IRAM_OPTIMIZATION=y
 # code leaves too little of
 # CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL is not set
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+# Speed over size (-O2): the map renderer and LVGL are plain CPU work, the app slot has room
+# CONFIG_COMPILER_OPTIMIZATION_SIZE is not set
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# Files opened for reading keep a map of their clusters: a jump inside the 185 MB map file no longer walks its FAT chain
+CONFIG_FATFS_USE_FASTSEEK=y
+CONFIG_FATFS_FAST_SEEK_BUFFER_SIZE=128
+# UI loop: 1.2 KB of the 8 KB stack was all that was ever left
+CONFIG_ARDUINO_LOOP_STACK_SIZE=10240

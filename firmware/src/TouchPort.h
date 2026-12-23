@@ -34,6 +34,7 @@ namespace TouchPort {
     uint32_t i2cErrors;
     uint32_t overflows;          // queue full: event dropped (state still converges)
     uint32_t stuckReleases;      // pressed but no report for TOUCH_STUCK_POLLS: released
+    uint32_t resets;             // controller resets because it no longer answered
     uint32_t pollUsMax;          // longest poll (status + point + ack)
     uint32_t queueMax;           // deepest queue seen
   };

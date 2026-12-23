@@ -7,7 +7,7 @@ namespace {
 
 constexpr const char *FILE_PATH = "/data/places.json";
 constexpr const char *BAD_PATH = "/data/places.bad";
-constexpr uint32_t WRITE_DELAY_MS = 1000;
+constexpr uint32_t WRITE_DELAY_MS = 1000, RETRY_MS = 10000;   // RETRY_MS: after a failed write
 constexpr size_t FILE_MAX = 16384;
 
 SdLog *s_sd = nullptr;
@@ -200,6 +200,7 @@ void Places::begin(SdLog &sd) {
   if (!s_list) s_list = (Place *)heap_caps_calloc(CAPACITY, sizeof(Place), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!s_list || !sd.mounted()) return;
   s_sd = &sd;
+  sd.recoverFile(FILE_PATH);
   String j;
   if (sd.readFile(FILE_PATH, j, FILE_MAX) && j.length()) {
     const int n = parse(j);
@@ -223,9 +224,9 @@ void Places::update() {
   if (!s_sd) return;
   if (s_pending && !s_sd->writingAsync()) {
     s_pending = false;
-    if (s_sd->asyncWriteFailed()) { s_status = "cannot write " + String(FILE_PATH); s_written = ""; s_dirty = true; s_dirtyMs = millis(); }
+    if (s_sd->asyncWriteFailed()) { s_status = "cannot write " + String(FILE_PATH); s_written = ""; s_dirty = true; s_dirtyMs = millis() + RETRY_MS; }
   }
-  if (!s_dirty || millis() - s_dirtyMs < WRITE_DELAY_MS || s_sd->writingAsync()) return;
+  if (!s_dirty || (int32_t)(millis() - s_dirtyMs) < (int32_t)WRITE_DELAY_MS || s_sd->writingAsync()) return;
   const String j = build(true);
   if (j == s_written) { s_dirty = false; return; }
   if (s_sd->writeFileAsync(FILE_PATH, j)) {

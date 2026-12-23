@@ -5,14 +5,17 @@
 //  tools/scripts/maprender.py.
 //
 //  The Map app asks for a view (request()); the newest request wins. When a frame is finished,
-//  poll() hands out the image once. begin() allocates ~1.4 MB PSRAM and starts the task, end() frees it.
+//  poll() hands out the image once. begin() allocates ~2.2 MB PSRAM and starts the task, end() frees it.
 // =============================================================================
 #pragma once
 
 #include <stdint.h>
 
 namespace MapRender {
-  constexpr int W = 480, H = 688;                 // image size (the Map app content area)
+  constexpr int VIEW_W = 480, VIEW_H = 688;       // what the Map app shows
+  constexpr int MARGIN = 80;                      // the picture is this much larger on every side: the view slides over it
+  constexpr int W = VIEW_W + 2 * MARGIN, H = VIEW_H + 2 * MARGIN;   // picture size
+  constexpr int AHEAD_Y = 130;                    // heading up: the position is this far below the middle
 
   struct Req {
     double lon = 0, lat = 0;
@@ -26,11 +29,12 @@ namespace MapRender {
   void end();
   bool running();
   void request(const Req &r);
-  bool poll(const uint16_t **frame, Req *rendered);   // true once per finished frame (image valid until the next poll)
+  bool poll(const uint16_t **frame, Req *rendered);   // true once per finished frame (image valid until the next poll; a new frame starts only after it was taken)
 
   struct Status { bool busy; bool mapOk; const char *error; uint32_t lastMs, lastTiles, frames, stackFree, labelMs, labels, tilesMs, clearMs, sleeps,
                  cacheKB, cacheHits, cacheMisses, lastMisses; };
   Status status();
+  void setYield(bool on);              // test: wait while a screen strip is refilled
   void tune(int slicePx, int featN);             // measurements: sleep every slicePx pixels / featN features (-1 = keep)
 
   // Track overlay (the recording trip): drawn on every frame until cleared. n <= 600; copied.

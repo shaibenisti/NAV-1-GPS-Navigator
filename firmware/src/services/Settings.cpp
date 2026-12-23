@@ -12,6 +12,7 @@ bool s_open = false;
 
 // ---- /system/settings.json --------------------------------------------
 constexpr const char *FILE_PATH = "/system/settings.json";
+constexpr uint32_t RETRY_MS = 10000;           // after a failed write
 constexpr uint32_t WRITE_DELAY_MS = 1000;      // several quick changes -> one write
 SdLog *s_sd = nullptr;
 bool s_dirty = false, s_pending = false;   // pending: background write running
@@ -103,6 +104,7 @@ int applyFile(const String &j, int &ignored) {
 void Settings::attachSd(SdLog &sd) {
   if (!sd.mounted()) return;
   s_sd = &sd;
+  sd.recoverFile(FILE_PATH);
   String j;
   if (sd.readFile(FILE_PATH, j, 4096) && j.length()) {
     int ignored = 0;
@@ -126,9 +128,9 @@ void Settings::update() {
   if (!s_sd) return;
   if (s_pending && !s_sd->writingAsync()) {
     s_pending = false;
-    if (s_sd->asyncWriteFailed()) { s_status = "cannot write " + String(FILE_PATH); s_written = ""; }
+    if (s_sd->asyncWriteFailed()) { s_status = "cannot write " + String(FILE_PATH); s_written = ""; s_dirty = true; s_dirtyMs = millis() + RETRY_MS; }
   }
-  if (!s_dirty || millis() - s_dirtyMs < WRITE_DELAY_MS || s_sd->writingAsync()) return;
+  if (!s_dirty || (int32_t)(millis() - s_dirtyMs) < (int32_t)WRITE_DELAY_MS || s_sd->writingAsync()) return;
   s_dirty = false;
   const String j = buildFile();
   if (j != s_written && s_sd->writeFileAsync(FILE_PATH, j)) { s_written = j; s_pending = true; }

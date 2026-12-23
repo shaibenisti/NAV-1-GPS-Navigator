@@ -38,7 +38,7 @@ Check the pin order printed on your board before plugging the cable in; the modu
 | Display | 4.3" IPS, 800 × 480, parallel RGB565 (16 data lines), backlight on GPIO 2 (PWM) |
 | Touch | GT911 capacitive controller on I²C (400 kHz), polled — the INT line is not used |
 | GPS | **NEO-8M** module (u-blox **M8030**, ROM 3.01, protocol 18) with an external ceramic patch antenna; GPS + Galileo, NMEA 4.1, 1 Hz, 9600 baud |
-| Storage | microSD in the board's slot, SPI at 10 MHz, FAT32 |
+| Storage | microSD in the board's slot, SPI at 20 MHz (10 MHz after a card error), FAT32 |
 | USB | USB-C → CH340 serial bridge on UART0 (flashing and console, 115200 baud) |
 | Radio | Wi-Fi 2.4 GHz (station + access point) and Bluetooth LE, on-chip |
 
@@ -66,7 +66,7 @@ No GPIO is free on this board; the enclosure is closed, so no extra wiring is pl
 
 ## Display
 
-The panel is driven by the ESP-IDF `esp_lcd` RGB driver with two PSRAM framebuffers (800 × 480 × 2 B each) and **bounce buffers**: the LCD DMA reads two 8-row buffers in internal RAM which the driver refills from the current framebuffer, so the scan-out never competes with the CPU for the PSRAM at the wrong moment.
+The panel is driven by the ESP-IDF `esp_lcd` RGB driver with two PSRAM framebuffers (800 × 480 × 2 B each) and **bounce buffers**: the LCD DMA reads two 8-row buffers in internal RAM which NAV-1 refills from the current framebuffer, so the scan-out never competes with the CPU for the PSRAM at the wrong moment.
 
 | Setting | Value |
 |---|---|
@@ -105,7 +105,7 @@ Raw sentences of every session are logged to the SD card, so a drive can be repl
 
 ## microSD
 
-FAT32, SPI at 10 MHz (writes are limited by the card, ≈ 115 KB/s; reads ≈ 0.9 MB/s). Logging writes through a background task with a 2 s flush so the UI never waits for the card, and interrupted writes are recovered at the next mount.
+FAT32, SPI at 20 MHz (measured at 10 MHz: writes are limited by the card, ≈ 115 KB/s; reads ≈ 0.9 MB/s). Logging writes through a background task with a 2 s flush so the UI never waits for the card, and interrupted writes are recovered at the next mount.
 
 > **Check your card.** Counterfeit cards that report a larger size than they have are common: they accept writes beyond the real capacity and return zeros. `tools/scripts/cardcheck.py` (sampled, non-destructive) and `cardfill.py` / `cardverify.py` (full write test) detect them.
 

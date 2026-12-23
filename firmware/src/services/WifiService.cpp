@@ -8,7 +8,7 @@
 namespace {
 
 constexpr uint32_t CONNECT_TIMEOUT_MS = 30000;  // association + DHCP; BLE shares the radio (scans take ~9 s)
-constexpr uint32_t RETRY_MIN_MS = 5000, RETRY_MAX_MS = 30000;
+constexpr uint32_t RETRY_MIN_MS = 5000, RETRY_MAX_MS = 120000;   // away from home: a scan every 2 min is enough
 constexpr int MAX_NETWORKS = 20;
 constexpr int MAX_TRIES = 3;                    // WiFi.begin() calls per attempt window
 

@@ -60,7 +60,7 @@
 #define SD_MOSI_PIN         11
 #define SD_SCK_PIN          12
 #define SD_MISO_PIN         13
-#define SD_SPI_HZ           10000000    // 4/10/20 MHz all passed SD_CHECK on the 256 GB card
+#define SD_SPI_HZ           20000000    // 4/10/20 MHz all passed SD_CHECK on the 256 GB card
 #define SD_LOG_DIR          "/GPSLOG"
 #define SD_FLUSH_MS         2000        // max data lost on sudden power-off
 #define SD_WRITER_CORE      0           // M1: SdLog background writer (card writes off the UI loop)
@@ -84,7 +84,7 @@
 #define LVGL_RENDER_DIRECT  1           // Arduino_GFX panel; LVGL renders into the (single, visible) framebuffer
 #define LVGL_RENDER_DOUBLE  2           // RgbPanel, 2 PSRAM framebuffers, swap at vsync
 #define LVGL_RENDER_MODE    LVGL_RENDER_DOUBLE
-#define LCD_BOUNCE_LINES    8           // >0: esp_lcd bounce buffers of N rows x2 in internal RAM (driver does the flip); 0 = off
+#define LCD_BOUNCE_LINES    8           // >0: bounce buffers of N rows x2 in internal RAM, refilled by RgbPanel (480 / N must be even; 12 = 13 KB more RAM: too little left for Bluetooth + hotspot); 0 = off
 #define LCD_PORTRAIT        1           // 1: UI is 480 x 800 portrait (top = the panel's x = 799 edge, next to the GPS antenna). LVGL renders
                                         //    PARTIAL portrait strips; the flush rotates them into the panel's own 800 x 480 framebuffers
 #define LCD_OWN_FLIP        1           // page flip by retargeting fb0's DMA descriptors (esp_lcd's fb1 switch is broken, 2026-09-29); 0 = esp_lcd

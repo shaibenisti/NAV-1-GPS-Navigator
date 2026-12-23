@@ -13,9 +13,10 @@ bool Storage::recording() { return s_sd && s_sd->logging(); }
 
 String Storage::summary() {
   if (!cardPresent()) return "No SD card";
-  uint64_t total = 0, freeB = 0;
+  static uint64_t total = 0;                                          // the volume's size never changes: one look at the card
+  uint64_t freeB = 0;
   String s;
-  if (usage(total, freeB) && total) s = String((double)total / 1073741824.0, 1) + " GB card";   // the real volume (the card reports a faked size)
+  if ((total || usage(total, freeB)) && total) s = String((double)total / 1073741824.0, 1) + " GB card";   // the real volume (the card reports a faked size)
   else s = String(cardGB()) + " GB card";
   s += recording() ? ", recording" : ", not recording";
   if (s_sd->writeErrors() || s_sd->droppedBytes()) s += " (errors)";

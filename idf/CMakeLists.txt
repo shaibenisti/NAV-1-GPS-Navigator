@@ -12,4 +12,6 @@ idf_build_set_property(COMPILE_DEFINITIONS "BOARD_HAS_PSRAM" APPEND)
 idf_build_set_property(COMPILE_DEFINITIONS "CORE_DEBUG_LEVEL=0" APPEND)
 # LVGL (lvgl/lvgl from the component registry) reads NAV-1's own lv_conf.h: firmware/config on every include path
 idf_build_set_property(INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../firmware/config" APPEND)
+# -O2 makes GCC warn about strncpy in third-party code (esp-modbus, TinyGPSPlus): shown, but not an error
+idf_build_set_property(COMPILE_OPTIONS "-Wno-error=stringop-truncation" APPEND)
 project(NAV1)
