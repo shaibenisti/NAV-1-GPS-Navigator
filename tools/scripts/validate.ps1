@@ -200,11 +200,11 @@ try {
     } else {
       [void](Invoke-Nav "trip start" 2)
       Wait-Nav $(if ($baseline0 -and $baseline0.replay_wait_s) { $baseline0.replay_wait_s } else { 32 })
-      [void](Invoke-Nav "trip stop" 3)
+      $saved = [regex]::Match((Invoke-Nav "trip stop" 3), "\[TRIP\] saved \S*/(\S+):").Groups[1].Value   # this trip, wherever it is in the list
       $l = Invoke-Nav "trip list" 2                # read in the background: ask again while it is still loading
       for ($k = 0; $k -lt 8 -and $l -match "still loading"; $k++) { Wait-Nav 1; $l = Invoke-Nav "trip list" 1 }
       [void](Invoke-Nav "gps live" 1)
-      $first = [regex]::Match($l, "\[TRIP\] (\S+)\s+.*?([\d.]+) km\s+(\d+) s.*?(\d+) points")
+      $first = [regex]::Match($l, "\[TRIP\] ($([regex]::Escape($saved)))\s+.*?([\d.]+) km\s+(\d+) s.*?(\d+) points")
       $ok = $first.Success -and [int]$first.Groups[4].Value -gt 0
       Add-Result "trips" ($(if ($ok) { "PASS" } else { "FAIL" })) $(if ($first.Success) { "recorded $($first.Groups[1].Value): $($first.Groups[4].Value) points, $($first.Groups[2].Value) km, $($first.Groups[3].Value) s (replay $replay at 20x)" } else { "no trip in the list" })
       # Clock not set (no Wi-Fi; replayed GPS time is ignored) -> /data/trips/undated/TRIP-Nnnnn

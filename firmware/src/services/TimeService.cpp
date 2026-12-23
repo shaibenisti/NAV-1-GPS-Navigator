@@ -66,8 +66,13 @@ void TimeService::update() {
   if (millis() - last < 1000) return;
   last = millis();
 
+  // A replay carries an old time, and its last sentences stay in the parser for a few seconds after it ends.
+  static uint32_t replayMs = 0;
+  if (Location::replaying()) replayMs = millis() | 1;
+  else if (replayMs && millis() - replayMs > 10000) replayMs = 0;
+
   const GpsData d = Location::snapshot();
-  if (d.linkUp && d.timeValid && d.dateValid && d.year >= 2024 && !Location::replaying()) {   // replay = old time
+  if (d.linkUp && d.timeValid && d.dateValid && d.year >= 2024 && !replayMs) {
     const time_t gps = (time_t)(daysFromCivil(d.year, d.month, d.day) * 86400LL + d.hour * 3600 + d.minute * 60 + d.second);
     const time_t now = time(nullptr);
     if (!s_synced || strcmp(s_source, "GPS") != 0 || llabs((long long)(now - gps)) > 2) setClock(gps, "GPS");
