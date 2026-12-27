@@ -372,16 +372,27 @@ void askResume(const String &name) {
 }
 
 // ---- UI: status bar (system layer, stays above every screen) -----------------------------
+//  Left: time, recording. Right: SD card, Bluetooth, hotspot, Wi-Fi (each only while it is on), GPS.
 lv_obj_t *s_sbRec = nullptr, *s_sbRecDot = nullptr, *s_sbGpsDot = nullptr;
+lv_obj_t *s_sbCard = nullptr, *s_sbBt = nullptr, *s_sbHotspot = nullptr, *s_sbWifi = nullptr;
 
 void buildStatusBar() {
   lv_obj_t *bar = Ui::box(lv_layer_top(), 0, 0, Ui::W, Ui::STATUS_H, Ui::BG, 0);
   s_sbTime = Ui::label(bar, "NAV-1", &nav_18, Ui::TEXT, 22, 12);
-  s_sbRecDot = Ui::box(bar, 186, 16, 12, 12, Ui::RED, 6);
-  s_sbRec = Ui::label(bar, "", &nav_18, Ui::TEXT, 206, 12);
+  s_sbRecDot = Ui::box(bar, 94, 16, 12, 12, Ui::RED, 6);
+  s_sbRec = Ui::label(bar, "", &nav_18, Ui::TEXT, 112, 12);
   lv_obj_set_hidden(s_sbRecDot, true);
-  s_sbGps = Ui::label(bar, "", &nav_18, Ui::TEXT, 0, 0);
-  s_sbGpsDot = Ui::box(bar, 0, 16, 12, 12, Ui::AMBER, 6);
+  lv_obj_t *r = Ui::group(bar, 210, 0, 250, Ui::STATUS_H);      // right-aligned row; hidden icons take no room
+  lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(r, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(r, 8, 0);
+  s_sbCard = Ui::label(r, IC_CARD, &nav_icons_20, Ui::TEXT, 0, 0);
+  s_sbBt = Ui::label(r, IC_BT, &nav_icons_20, Ui::TEXT, 0, 0);
+  s_sbHotspot = Ui::label(r, IC_HOTSPOT, &nav_icons_20, Ui::TEXT, 0, 0);
+  s_sbWifi = Ui::label(r, IC_WIFI, &nav_icons_20, Ui::TEXT, 0, 0);
+  for (lv_obj_t *i : { s_sbBt, s_sbHotspot, s_sbWifi }) lv_obj_set_hidden(i, true);
+  s_sbGpsDot = Ui::box(r, 0, 0, 12, 12, Ui::AMBER, 6);
+  s_sbGps = Ui::label(r, "", &nav_18, Ui::TEXT, 0, 0);
 }
 
 // Firmware update in progress (Ota): full-screen system overlay above every screen.
@@ -441,6 +452,12 @@ void updateToast() {
   if (s_toast && !lv_obj_is_hidden(s_toast) && millis() - s_toastMs > TOAST_MS) lv_obj_set_hidden(s_toast, true);
 }
 
+void showIcon(lv_obj_t *icon, bool on, uint32_t color) {
+  if (lv_obj_is_hidden(icon) == on) lv_obj_set_hidden(icon, !on);
+  const lv_color_t c = lv_color_hex(color);
+  if (on && !lv_color_eq(lv_obj_get_style_text_color(icon, LV_PART_MAIN), c)) lv_obj_set_style_text_color(icon, c, 0);
+}
+
 void updateStatusBar() {
   updateOtaOverlay();
   updateToast();
@@ -459,11 +476,16 @@ void updateStatusBar() {
   Apps::setText(s_sbRec, buf);
   lv_obj_set_hidden(s_sbRecDot, !rec);
 
+  // White = connected / working, grey = on but nobody there yet, amber = needs attention
+  const WifiService::State ws = WifiService::state();
+  showIcon(s_sbWifi, ws == WifiService::State::Connected || ws == WifiService::State::Connecting, ws == WifiService::State::Connected ? Ui::TEXT : Ui::MUTED);
+  showIcon(s_sbHotspot, WifiService::hotspotOn(), WifiService::hotspotClients() ? Ui::TEXT : Ui::MUTED);
+  showIcon(s_sbBt, BleService::connectedCount() || BleService::advertising(), BleService::connectedCount() ? Ui::TEXT : Ui::MUTED);
+  showIcon(s_sbCard, true, s_sd.logging() ? Ui::TEXT : Ui::AMBER);
+
   const char *gps = !d.linkUp ? "No GPS" : d.fix ? "GPS" : "Searching";
   if (strcmp(lv_label_get_text(s_sbGps), gps)) {
     lv_label_set_text(s_sbGps, gps);
-    lv_obj_align(s_sbGps, LV_ALIGN_TOP_RIGHT, -20, 12);
-    lv_obj_align_to(s_sbGpsDot, s_sbGps, LV_ALIGN_OUT_LEFT_MID, -8, 0);
     lv_obj_set_style_bg_color(s_sbGpsDot, lv_color_hex(!d.linkUp ? Ui::RED : d.fix ? Ui::LIME : Ui::AMBER), 0);
   }
   if (lv_screen_active() == s_home) updateHome();

@@ -4,8 +4,7 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 
 ```
  ┌───────────────────────────── apps (firmware/src/apps) ─────────────────────────────┐
- │ GPS · Compass · Map · Navigate · Places · Drive · Trips · Phone · Files · Storage  │
- │ Settings · Tools                                                                   │
+ │ Map · Saved · Compass · Connect · Settings                                         │
  └───────────────▲──────────────────────────────▲──────────────────────────▲──────────┘
                  │ read state / call services    │ LVGL objects              │ lifecycle
  ┌───────────────┴───────────────┐   ┌──────────┴─────────┐   ┌─────────────┴─────────┐
@@ -21,7 +20,7 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 
 ## Layers
 
-**Shell** (`src/shell`) owns the UI loop on core 1: the launcher (two pages × six tiles, swipe between pages), the status bar (time, GPS state, recording / Wi-Fi / Bluetooth / SD icons), the app host and the serial console. An app is a small struct — `create(content)`, `update()` every 250 ms while open, `destroy()` — registered in one table (`Apps.cpp`) that also defines the tile order, icon and colour. Apps read services and call service functions; they never touch hardware.
+**Shell** (`src/shell`) owns the UI loop on core 1: Home (two pages, swipe between them; `HomeMap` keeps a still map picture for the first), the status bar (time, recording, SD / Bluetooth / hotspot / Wi-Fi icons, GPS state), short messages, the app host and the serial console. An app is a small struct — `create(content)`, `update()` every 250 ms while open, `destroy()` — registered in one table (`Apps.cpp`). An app gets the whole screen and builds it from the parts in `ui/Ui.h` (colours, buttons, rows, panels, dialogs, compass dial), so every screen looks the same. Apps read services and call service functions; they never touch hardware.
 
 **Services** (`src/services`) hold state and do the work that must keep running when no app is open:
 
@@ -32,7 +31,7 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 | `TripRecorder` | Samples a trip once per second (a point when moved ≥ 3 m or every 10 s), writes GPX / CSV / JSON summary, survives a reset; the trip list is read once in the background and kept in PSRAM |
 | `Places` | Up to 50 saved points in PSRAM, mirrored to `/data/places.json` (written in the background ~1 s after a change; a hand-edited file is read at start-up) |
 | `Navigator` | Guidance to a point (straight line) or along a recorded trip (nearest point on the route, a look-ahead point 40 m further for the arrow, off-route at 45 m with hysteresis, arrival at 25 m); ETA from the smoothed speed; events for the shell's toasts; resumed after a reset (NVS) |
-| `Odometer` | The Drive dashboard's trip computer (distance, moving time, top speed since its reset), RAM only |
+| `Odometer` | A trip computer (distance, moving time, top speed since its reset), RAM only; read on the console |
 | `SdLog` | SD session logging (NMEA + CSV per boot) through a writer task; card access is serialized by one mutex; files replaced safely (write aside, check, rename); recovery of interrupted writes; mounts the card again when it stops taking data |
 | `Storage` | Read access to the card for the apps: listing, usage, background delete and statistics, a second long-lived file handle for the map |
 | `MapTiles`, `MapRender` | The offline map (below) |
@@ -72,19 +71,19 @@ Wi-Fi takes ~60 KB when it connects (driver, the web server task); switched off 
 
 `MapTiles` reads a **PMTiles v3** archive (Protomaps basemap, Mapbox Vector Tiles, gzip) from the SD card with random reads: header and root directory once, leaf directories and tiles on demand. Tiles are inflated in 8 KB slices with the ROM inflater.
 
-`MapRender` runs in a low-priority task with a 32 KB PSRAM stack. For a requested centre, zoom and heading it picks the tiles under the (possibly rotated) picture, indexes the layers it needs (earth, land use, land cover, water, buildings, roads) without building feature lists, and draws into a 640 × 848 RGB565 picture (80 px more than the screen on every side, so the view slides with you between renders): polygon fill with an active-edge scanline, thick polylines as quads with round joints, roads in class order with casings. Rendering is double-buffered — the app swaps the finished picture in and only repaints the marker in between. Read, inflated and indexed tiles stay in a **tile cache** (PSRAM, up to 1.5 MB, least recently used out first), so a pan, or a zoom step between 15 and 17.5 (all drawn from zoom-15 tiles), draws without touching the card. The work is throttled (it waits while a screen strip is refilled, and sleeps a tick per 24000 drawn pixels / 768 features / 8 KB inflated; `map tune` changes both).
+`MapRender` runs in a low-priority task with a 32 KB PSRAM stack. For a requested centre, zoom and heading it picks the tiles under the (possibly rotated) picture, indexes the layers it needs (earth, land use, land cover, water, buildings, roads) without building feature lists, and draws into a 640 × 960 RGB565 picture (80 px more than the screen on every side, so the view slides with you between renders): polygon fill with an active-edge scanline, thick polylines as quads with round joints, roads in class order with casings. Rendering is double-buffered — the app swaps the finished picture in and only repaints the marker in between. Read, inflated and indexed tiles stay in a **tile cache** (PSRAM, up to 1.5 MB, least recently used out first; it shrinks when less than 768 KB of PSRAM would stay free, as over a dense city), so a pan, or a zoom step between 15 and 17.5 (all drawn from zoom-15 tiles), draws without touching the card. The work is throttled (it waits while a screen strip is refilled, and sleeps a tick per 24000 drawn pixels / 768 features / 8 KB inflated; `map tune` changes both).
 
 **Labels.** After the roads, `MapRender` draws street and place names on top, with a dark halo. Names come from the tiles (`name:he`, else `name`, else `name:en`). `MapFont` holds two small bitmap fonts (13 and 17 px, 4-bit alpha, Hebrew + ASCII, generated by `tools/scripts/mapfont.py` from Rubik) and a minimal bidirectional layout: Hebrew runs right to left, digits and Latin left to right. Street names are rotated along the straightest stretch of the road near its middle (never upside down) and a label is dropped if its box would overlap one already placed or the same name was placed nearby; place names are horizontal and have priority. Names in a script the font does not contain (Arabic) are skipped.
 
 Typical cost with labels (`map` on the console prints the split: clear, tiles, draw, labels): a pan or zoom step at 15–17.5 from the cache ≈ 0.6–0.9 s, a new area at zoom 16 (4–6 tiles from the card, ≈ 135 ms each) ≈ 1.2–2 s, zoom 13–14 (8–12 tiles) ≈ 3–5 s; ≈ 2 MB of PSRAM for the pictures and work arrays plus up to 2 MB of tile cache while the Map app is open, nothing when it is closed. (0.7.2 and earlier read every tile again for every picture: ≈ 2.5 s per pan.) A readable Python prototype of the same algorithm is in `tools/scripts/mvtlib.py` and `maprender.py`.
 
-**Navigation overlays.** The route being followed (`setRoute`, cyan) is drawn under the recording trip (`setTrack`, orange). Saved places and the destination are pins (`setPins`): a round head on a stem, the name above it with the same fonts and halo as the map labels; they are placed before the street names, so names keep off them. The Map app adds, as LVGL objects, the line from the position to a "go to" destination and the navigation chip.
+**Navigation overlays.** The route being followed (`setRoute`, blue) is drawn under the recording trip (`setTrack`, green). Saved places and the destination are drop-shaped pins (`setPins`), the name above it with the same fonts and halo as the map labels; they are placed before the street names, so names keep off them. The Map app adds, as LVGL objects, the line from the position to a "go to" destination and the navigation chip.
 
 The Map app keeps the view following the GPS position; in a car the picture is centred a little ahead of the position so it lasts longer before it is rendered again. Heading-up mode renders the picture rotated; dragging the map frees the view.
 
 ## Names in the UI (Hebrew)
 
-LVGL's own bidirectional text support is off (it would cost every label). Labels that show a name — places, the destination, toasts — use `nav_he_20` / `nav_he_28` (`ui/FontHe*.c`): only the Hebrew letters, from Rubik, with LVGL's Montserrat of the same size as the fallback font, so Latin text and the symbols look as everywhere else. `UiText::visual()` puts the text into visual order first (Hebrew runs right to left, Latin and digits left to right, brackets mirrored) — the same rule as the map labels. The Drive speed uses `nav_digits_120` (digits only). All three are generated by `tools/scripts/uifont.py`.
+LVGL's own bidirectional text support is off (it would cost every label). Labels that show a name — places, the destination, toasts — use `nav_he_20` / `nav_he_28` (`ui/FontHe*.c`): only the Hebrew letters, from Rubik, with LVGL's Montserrat of the same size as the fallback font, so Latin text and the symbols look as everywhere else. `UiText::visual()` puts the text into visual order first (Hebrew runs right to left, Latin and digits left to right, brackets mirrored) — the same rule as the map labels. They are generated by `tools/scripts/uifont.py`; the other text sizes, the big digits and the line icons (`ui/FontText.c`, `FontDigits.c`, `FontIcons.c`, `Icons.h`) by `tools/scripts/uiassets.py`.
 
 ## Data on the SD card
 
@@ -100,7 +99,7 @@ LVGL's own bidirectional text support is off (it would cost every label). Labels
 
 ## Software updates
 
-Two 3 MB application slots. `/api/update` accepts an upload only while armed (from the Tools screen or the USB console). The image is checked (NAV-1 marker + ESP-IDF image validation) before the slot switch; the new firmware marks itself valid after 20 s of running normally, otherwise the boot loader rolls back. `tools/scripts/ota.ps1` automates it.
+Two 3 MB application slots. `/api/update` accepts an upload only while armed (from Settings → This device or the USB console). The image is checked (NAV-1 marker + ESP-IDF image validation) before the slot switch; the new firmware marks itself valid after 20 s of running normally, otherwise the boot loader rolls back. `tools/scripts/ota.ps1` automates it.
 
 ## Quality tooling
 

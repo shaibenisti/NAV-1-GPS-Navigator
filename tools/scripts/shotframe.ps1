@@ -3,7 +3,7 @@
     .\tools\scripts\shotframe.ps1                # -> docs\images\os-overview.png
 #>
 param(
-  [string[]]$Screens = @("home\page-1", "map\following", "trips\list", "gps\satellites", "compass\compass"),
+  [string[]]$Screens = @("home\page-1", "map\recording", "map\arrow", "saved\trips", "compass\compass"),
   [string]$Out = "docs\images\os-overview.png",
   [int]$Height = 900
 )

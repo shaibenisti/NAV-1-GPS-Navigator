@@ -15,7 +15,7 @@
 extern "C" {
 extern const lv_font_t nav_he_20;        // Montserrat 20 + Hebrew
 extern const lv_font_t nav_he_28;        // Montserrat 28 + Hebrew
-extern const lv_font_t nav_digits_120;   // digits, '.', '-', ':' and space only (Drive speed)
+extern const lv_font_t nav_digits_120;   // digits, '.', '-', ':' and space only (big digits)
 }
 
 namespace UiText {

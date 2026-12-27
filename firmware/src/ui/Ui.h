@@ -16,7 +16,7 @@
 extern "C" {
 extern const lv_font_t nav_18, nav_20, nav_23, nav_28, nav_34, nav_48;          // Montserrat, Hebrew as fallback
 extern const lv_font_t nav_digits_72, nav_digits_92, nav_digits_220;            // digits, '-', ':' and space only
-extern const lv_font_t nav_icons_28, nav_icons_42, nav_icons_120;               // Icons.h
+extern const lv_font_t nav_icons_20, nav_icons_28, nav_icons_42, nav_icons_120; // Icons.h (20: the status bar's only)
 }
 
 namespace Ui {

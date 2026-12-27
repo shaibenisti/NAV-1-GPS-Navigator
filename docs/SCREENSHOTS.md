@@ -1,75 +1,57 @@
 # Screenshots
 
-Real screenshots of the device (480 × 800, portrait), taken over the USB console with `tools/scripts/shotdocs.ps1`. The GPS, Compass, Map, Trips and navigation screens were captured while a recorded walk, moved to a neutral location, was replayed; the two places in them are demo points next to it. Screens that open only by touch (dialogs, a trip's detail page) are not included.
+Real screenshots of the device (480 × 800, portrait), taken over the USB console with `tools/scripts/shotdocs.ps1` while a recorded walk, moved to a neutral location, was replayed. The trips and places on them are demo data.
 
 ## Home
 
-Two pages of tiles; swipe sideways to change page.
+Two pages; swipe sideways to change page.
 
 | Page 1 | Page 2 |
 |:--:|:--:|
-| <img src="screenshots/home/page-1.png" width="260"> | <img src="screenshots/home/page-2.png" width="260"> |
+| <img src="screenshots/home/page-1.png" width="240"> | <img src="screenshots/home/page-2.png" width="240"> |
 
-## Map
+## Map: on the road
 
-The offline street map: follows the position (north up or heading up), zoom 13–17.5, scale bar, the recorded trip on top.
+The map opens where you are. One tap records a trip.
 
-| Following | Street level | Heading up |
+| Ready | Recording | Big speed |
 |:--:|:--:|:--:|
-| <img src="screenshots/map/following.png" width="240"> | <img src="screenshots/map/street-level.png" width="240"> | <img src="screenshots/map/heading-up.png" width="240"> |
+| <img src="screenshots/map/ready.png" width="240"> | <img src="screenshots/map/recording.png" width="240"> | <img src="screenshots/map/speed.png" width="240"> |
 
-| Overview (zoom 13) | A finished trip (Trips → Show on map) |
+| Heading up | Trip finished |
 |:--:|:--:|
-| <img src="screenshots/map/overview.png" width="240"> | <img src="screenshots/map/trip.png" width="240"> |
+| <img src="screenshots/map/heading-up.png" width="240"> | <img src="screenshots/map/finished.png" width="240"> |
 
-## Navigation
+## Map: finding your way
 
-Go to a saved place, or follow a recorded trip (here: the demo trip, forwards). The arrow is relative to the direction of travel while moving.
+Hold a point on the map, or pick a saved place.
 
-| Where to? | Go to a place | Following a trip |
+| A held point | Guidance | Follow the arrow |
 |:--:|:--:|:--:|
-| <img src="screenshots/navigate/start.png" width="240"> | <img src="screenshots/navigate/place.png" width="240"> | <img src="screenshots/navigate/route.png" width="240"> |
+| <img src="screenshots/map/point.png" width="240"> | <img src="screenshots/map/guidance.png" width="240"> | <img src="screenshots/map/arrow.png" width="240"> |
 
-| Map while navigating | Compass with the destination | Drive dashboard |
-|:--:|:--:|:--:|
-| <img src="screenshots/map/go-to.png" width="240"> | <img src="screenshots/compass/destination.png" width="240"> | <img src="screenshots/drive/drive.png" width="240"> |
+## Saved
 
-## Places
-
-| Saved places | A place |
+| Trips | A trip |
 |:--:|:--:|
-| <img src="screenshots/places/list.png" width="240"> | <img src="screenshots/places/detail.png" width="240"> |
+| <img src="screenshots/saved/trips.png" width="240"> | <img src="screenshots/saved/trip.png" width="240"> |
 
-## GPS and Compass
+| Places | A place |
+|:--:|:--:|
+| <img src="screenshots/saved/places.png" width="240"> | <img src="screenshots/saved/place.png" width="240"> |
 
-| Position | Satellites | Details | Compass |
-|:--:|:--:|:--:|:--:|
-| <img src="screenshots/gps/position.png" width="200"> | <img src="screenshots/gps/satellites.png" width="200"> | <img src="screenshots/gps/details.png" width="200"> | <img src="screenshots/compass/compass.png" width="200"> |
+## Compass and Connect
 
-## Trips
-
-| Record | Trips | Totals |
+| Compass | Satellites | iPhone (QR code and password hidden) |
 |:--:|:--:|:--:|
-| <img src="screenshots/trips/record.png" width="240"> | <img src="screenshots/trips/list.png" width="240"> | <img src="screenshots/trips/totals.png" width="240"> |
-
-## Phone, Files and Storage
-
-| Phone link (QR hidden) | Files | Storage |
-|:--:|:--:|:--:|
-| <img src="screenshots/phone/phone.png" width="240"> | <img src="screenshots/files/root.png" width="240"> | <img src="screenshots/storage/storage.png" width="240"> |
+| <img src="screenshots/compass/compass.png" width="240"> | <img src="screenshots/compass/satellites.png" width="240"> | <img src="screenshots/connect/iphone.png" width="240"> |
 
 ## Settings
 
-| Wi-Fi | Bluetooth | Hotspot |
+| Settings | Time zone | Storage |
 |:--:|:--:|:--:|
-| <img src="screenshots/settings/wifi.png" width="240"> | <img src="screenshots/settings/bluetooth.png" width="240"> | <img src="screenshots/settings/hotspot.png" width="240"> |
+| <img src="screenshots/settings/settings.png" width="240"> | <img src="screenshots/settings/time-zone.png" width="240"> | <img src="screenshots/settings/storage.png" width="240"> |
 
-| Display | Date & Time | About |
+| Files | This device | Touch test |
 |:--:|:--:|:--:|
-| <img src="screenshots/settings/display.png" width="240"> | <img src="screenshots/settings/date-time.png" width="240"> | <img src="screenshots/settings/about.png" width="240"> |
-
-## Tools
-
-| Health | Touch test | Update |
-|:--:|:--:|:--:|
-| <img src="screenshots/tools/health.png" width="240"> | <img src="screenshots/tools/touch-test.png" width="240"> | <img src="screenshots/tools/update.png" width="240"> |
+| <img src="screenshots/settings/files.png" width="240"> | <img src="screenshots/settings/device.png" width="240"> | <img src="screenshots/settings/touch-test.png" width="240"> |

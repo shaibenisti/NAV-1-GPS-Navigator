@@ -25,21 +25,18 @@ the enclosure — is in this repository.
 
 | | |
 |---|---|
-| **Offline street map** | A vector map of a whole country from one file on the SD card, drawn on the device by its own renderer, with street and place names in Hebrew. Follows your position (north up or heading up), drag to look around, zoom 13–17.5, scale bar, your recorded trip drawn on top, saved places as pins. Long press a point to save it or to go there. |
-| **Navigation** | *Go to* a saved place, a point on the map or one sent from the phone: a big arrow, distance, arrival time, and a line on the map. *Follow* a recorded trip — standing at its end, NAV-1 leads you back to its start (back-track) and warns when you leave the route. Straight-line guidance; there is no road routing on the device. |
-| **Places** | Save the current position under a name (home, the car, a spring), up to 50; sorted by distance with direction. Kept in `/data/places.json` on the card; names in Hebrew or English (on-screen keyboard with both). |
-| **Drive** | A dashboard to read at a glance: big speed, clock, trip computer (distance, moving time, average, top speed), altitude, heading, the navigation arrow, and one-tap trip recording. |
-| **Trip recorder** | One tap to record. Every trip is saved as GPX + CSV with a summary; list, totals, a route preview and *Show on map*. GPX downloads to a phone over Wi-Fi. |
-| **GPS** | Position, speed, heading, altitude, accuracy, a satellite chart (GPS + Galileo, signal per satellite) and fix details. The GPS module is configured by NAV-1 itself at every start. |
-| **Compass** | Heading from the GPS course while you move, as a heading-up dial with speed and altitude. |
-| **Phone link** | The device serves a web page (live location, trips, places, navigation, offline map) over Wi-Fi or its own hotspot; a QR code on the screen opens it. Pick a point on the phone's map and send it to NAV-1 as a place or a destination. A Bluetooth LE service publishes status and location. |
-| **Files / Storage** | Browse and delete SD files, see what uses the card, keep the newest GPS logs. |
-| **Settings** | Wi-Fi (on-screen keyboard), hotspot, Bluetooth, brightness and auto-dim, time zone. Optional `settings.json`, icons and wallpaper from the SD card. |
+| **Map** | The main screen. A vector map of a whole country from one file on the SD card, drawn on the device by its own renderer, with street and place names in Hebrew. It opens where you are and follows you (north up or heading up); drag to look around, zoom 11–17.5, hold a point to go there or save it. |
+| **Trips** | One tap to record. Speed, distance and altitude sit on the map, a second tap fills the screen with the speed. Every trip is saved as GPX + CSV with a summary, and opens on the map again: walk it once more, or let NAV-1 lead you back to its start. |
+| **Guidance** | To a saved place, a point on the map or one sent from the phone: an arrow, the distance and the time, on the map or as a full-screen compass rose. It warns when you leave a recorded route. Straight-line guidance; there is no road routing on the device. |
+| **Places** | Save where you are under a name (the car, a spring), up to 50; nearest first, with distance and direction. Names in Hebrew or English (on-screen keyboard with both). |
+| **Compass** | Heading from the GPS course while you move, as a heading-up dial with the speed; satellites (GPS + Galileo) with their signal, accuracy and position. |
+| **Connect** | The device serves a web page (live location, trips, places, navigation, offline map) over Wi-Fi or its own hotspot; a QR code on the screen opens it. Pick a point on the phone's map and send it to NAV-1. A Bluetooth LE service publishes status and location. |
+| **Settings** | Brightness and auto-dim, time zone, storage and files on the card, the state of every part of the device, touch test. Optional `settings.json`, icons and wallpaper from the SD card. |
 | **Updates** | Install new firmware over Wi-Fi; the new image verifies itself and rolls back automatically if it does not run correctly. |
 
 All screens: **[docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)**.
 
-**Status:** version 0.8.0 — navigation (go to / back-track), places and the Drive dashboard (0.7.0); a Hebrew on-screen keyboard and 34 KB more free internal RAM, enough for Wi-Fi and Bluetooth together (0.7.1); the Wi-Fi stack's working memory in PSRAM, so even under web load with Bluetooth on 50 KB stay free (0.7.2); ready in 0.45 s instead of 1.8 s, and the map ~2.5x faster to pan and zoom thanks to a tile cache (0.7.3); delete trips from the list, one or all (0.7.4); the dancing stripes at the bottom of the screen fixed, a map that slides with you, apps open a third faster, no limit on the trip list, files that survive a power cut while saving, and recovery from SD card and touch errors (0.8.0). Ideas that fit the hardware and are not built yet: speed and signal alerts, trip statistics, a satellite layer on the device's own map, a quick portrait / landscape switch.
+**Status:** version 0.9.0 — a new interface built around the map: five apps instead of twelve, two Home pages, and one look on every screen. Ideas that fit the hardware and are not built yet: recording that starts by itself, a map of everywhere you have been, speed and signal alerts, a satellite layer on the device's own map.
 
 ## Install it (no build tools needed)
 
@@ -50,7 +47,7 @@ Ready-made firmware is in [`docs/firmware`](docs/firmware). Connect the board wi
 | **In the browser** (Chrome / Edge) | Open the **web flasher**: <https://shaibenisti.github.io/NAV-1-GPS-Navigator/> and press *Install*. |
 | **PowerShell** (Windows) | `.\flash.ps1` — finds the board, installs `esptool` if needed, flashes in about 30 seconds. |
 | **Terminal** (macOS / Linux) | `./flash.sh` |
-| **Any tool** | Write [`docs/firmware/NAV1-v0.8.0-full.bin`](docs/firmware/NAV1-v0.8.0-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
+| **Any tool** | Write [`docs/firmware/NAV1-v0.9.0-full.bin`](docs/firmware/NAV1-v0.9.0-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
 
 Then insert a **FAT32 microSD card** and, if you want the street map, put it on the card:
 
@@ -58,7 +55,7 @@ Then insert a **FAT32 microSD card** and, if you want the street map, put it on 
 .\tools\scripts\maps.ps1 -Card G:        # downloads a map of your region and copies it (see docs/USER_GUIDE.md)
 ```
 
-Go outside, wait for the first GPS fix (a few minutes after power-up), and open **Trips → Start trip**.
+Go outside, wait for the first GPS fix (a few minutes after power-up), and press **Start trip**.
 To build from source instead, see [docs/BUILD.md](docs/BUILD.md).
 
 ## Hardware

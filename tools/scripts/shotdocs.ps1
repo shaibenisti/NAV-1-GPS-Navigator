@@ -1,110 +1,102 @@
 <#
-  shotdocs.ps1 - screenshots of every screen reachable from the console, for the documentation
-  (docs\screenshots\<app>\<name>.png, full 480 x 800 PNG, lossless).
+  shotdocs.ps1 - the screenshots of the documentation (docs\screenshots\<app>\<name>.png, 480 x 800 PNG, lossless).
 
-  The live screens (GPS, Compass, Map, Trips) need a position. They use a recorded walk that was moved to a
-  neutral place with shiftnmea.py and put on the card as /system/replay/demo.NMEA (it starts with a fix):
+  They need a position: a recorded walk that was moved to a neutral place with shiftnmea.py and put on the card as
+  /system/replay/demo.NMEA (it starts with a fix):
       python tools\scripts\shiftnmea.py <raw capture> demo.NMEA <lat> <lon> [altitude offset]
       .\tools\scripts\sdput.ps1 demo.NMEA /system/replay/demo.NMEA
-  The demo trip recorded during the run and the two demo places are deleted from the card again at the end.
+  Four demo trips and five demo places fill the first page of the lists, so none of your own are on the pictures;
+  they are deleted from the card again at the end. Look at the pictures before publishing them. Takes ~6 minutes.
 #>
 param([string]$Replay = "/system/replay/demo.NMEA")
 $ErrorActionPreference = "Stop"
+. "$PSScriptRoot\NavSerial.ps1"
 $here = $PSScriptRoot
 $out = Join-Path (Resolve-Path "$here\..\..").Path "docs\screenshots"
 
-function Nav($c, $w = 2) { (& "$here\nav.ps1" $c -Wait $w *>&1 | Out-String) }
+function Nav($c, $w = 1) { Open-Nav; try { Invoke-Nav $c $w } finally { Close-Nav } }
 function Shot($group, $name, $cmd = "", $settle = 2) {
   New-Item -ItemType Directory -Force "$out\$group" | Out-Null
-  if ($cmd -ne "") { $cmd = "home;$cmd" }                      # the console opens apps from Home only
   & "$here\shot.ps1" -Name "docs_tmp" -Open $cmd -Settle $settle | Out-Null
   Move-Item -Force "$here\shots\docs_tmp.png" "$out\$group\$name.png"
   Write-Host "  $group/$name"
 }
+function Hide($file, $x, $y, $w, $h, $color) {                      # solid cover: a blurred QR code could still be read
+  & magick $file -fill $color -draw "rectangle $x,$y $($x + $w),$($y + $h)" $file
+}
 
-Write-Host "static screens"
-Nav "gps live" 1 | Out-Null
-Nav "wifi off" 3 | Out-Null                                  # no network names or addresses on the screens
-Nav "ble off" 2 | Out-Null
-Shot "home" "page-1" "open Phone;home" 3                     # opening an app shows its page: page 1
-Shot "home" "page-2" "swipe"
-Nav "swipe" 1 | Out-Null
-Nav "wifi hotspot on" 8 | Out-Null
-Shot "phone" "phone" "open Phone" 4
-# hide the QR code and the hotspot name / password in the text under it
-& magick "$out\phone\phone.png" "(" +clone -crop 300x300+90+132 -scale 6% -scale 1667% ")" -geometry +90+132 -composite "$out\phone\phone.png"
-& magick "$out\phone\phone.png" "(" +clone -crop 450x75+15+520 -scale 4% -scale 2500% ")" -geometry +15+520 -composite "$out\phone\phone.png"
-Nav "wifi hotspot off" 3 | Out-Null
-Shot "files" "root" "files /;open Files"
-Shot "storage" "storage" "open Storage"
-$n = @("wifi", "bluetooth", "hotspot", "display", "date-time", "about")
-foreach ($p in 0..5) { Shot "settings" $n[$p] "page Settings $p;open Settings" }
-$n = @("health", "touch-test", "update")
-foreach ($p in 0..2) { Shot "tools" $n[$p] "page Tools $p;open Tools" }
+# Only trips that were not there before the run are ever deleted: a trip gets its name from the clock, so the newest one
+# in the list need not be the one recorded last.
+function TripList { [regex]::Matches((Nav "trip list" 2), "(?m)^\[TRIP\] (\d{4}-\S+|TRIP-\S+)  ") | ForEach-Object { $_.Groups[1].Value } }
+function TripBase($n) { if ($n -match "^\d{4}-") { "/data/trips/$($n.Substring(0, 4))/$n" } else { "/data/trips/undated/$n" } }
 
-Write-Host "live screens (replay of $Replay at 2x)"
-Nav "home" 1 | Out-Null
-Nav "gps replay $Replay 2" 3 | Out-Null                         # 2x: the walk lasts until the last live screen
-Start-Sleep 8
-Nav "trip start" 2 | Out-Null
-Start-Sleep 60                                                  # the trace builds up
-Shot "map" "following" "open Map" 12
-Nav "map zoom 6" 12 | Out-Null
-Shot "map" "street-level" "" 1
-Nav "map zoom 3" 1 | Out-Null
-Nav "map up" 12 | Out-Null
-Shot "map" "heading-up" "" 1
-Nav "map north" 1 | Out-Null
-Nav "map zoom 0" 14 | Out-Null
-Shot "map" "overview" "" 1
-Nav "map zoom 3" 1 | Out-Null
-Shot "gps" "position" "page GPS 0;open GPS"
-Shot "gps" "satellites" "page GPS 1;open GPS"
-Shot "gps" "details" "page GPS 2;open GPS"
-Shot "compass" "compass" "open Compass" 4
-# places + navigation: two demo places a few hundred metres from the replayed position
-$g = Nav "diag gps" 1
-$pos = [regex]::Match($g, "\s(-?\d+\.\d+), (-?\d+\.\d+)\s+age")
-$demoPlaces = @()
-if ($pos.Success) {
-  $la = [double]$pos.Groups[1].Value; $lo = [double]$pos.Groups[2].Value
-  foreach ($p in @(@(0.0031, 0.0024, "Spring"), @(-0.0022, 0.0035, "Parking"))) {
-    $a = Nav ('place add {0:F7} {1:F7} "{2}"' -f ($la + $p[0]), ($lo + $p[1]), $p[2]) 1
-    if ($a -match "\[PLACE\] added (\d+)") { $demoPlaces += [int]$Matches[1] }
+$places = @(); $before = @(TripList)
+if ((Nav "trip list" 2) -notmatch "list end \((\d+)\)" -or [int]$Matches[1] -ne $before.Count) { throw "could not read the trip list" }
+try {
+  [void](Nav "nav stop"); [void](Nav "ble off" 2)                    # Wi-Fi stays on: it sets the clock
+  Write-Host "demo trips"
+  foreach ($r in @(@(12, 9), @(20, 14), @(6, 12))) {
+    [void](Nav "gps replay $Replay $($r[0])" 2); [void](Nav "trip start"); Start-Sleep $r[1]
+    [void](Nav "trip stop" 3)
   }
+  [void](Nav "gps replay $Replay 3" 58)                             # past the standing start of the walk
+  $pos = [regex]::Match((Nav "diag gps"), "\s(-?\d+\.\d+), (-?\d+\.\d+)\s+age")
+  if (-not $pos.Success) { throw "no position from the replay" }
+  $la = [double]$pos.Groups[1].Value; $lo = [double]$pos.Groups[2].Value
+  foreach ($p in @(@(0.0024, 0.0020, "Spring"), @(-0.0022, 0.0035, "Parking"), @(0.0050, -0.0010, "View point"), @(-0.0060, -0.0020, "Picnic"), @(0.0010, 0.0090, "Bridge"))) {
+    $m = [regex]::Match((Nav ('place add {0:F7} {1:F7} "{2}"' -f ($la + $p[0]), ($lo + $p[1]), $p[2])), "\[PLACE\] added (\d+)")
+    if ($m.Success) { $places += [int]$m.Groups[1].Value }
+  }
+
+  Write-Host "on the way"
+  Shot "map" "ready" "open Map" 6
+  [void](Nav "trip start"); Start-Sleep 25
+  Shot "map" "recording" "home;open Map" 5
+  Shot "map" "speed" "map speed" 1
+  Shot "map" "heading-up" "map map;map up" 4
+  Shot "map" "point" ("map north;map place {0:F6} {1:F6}" -f ($la + 0.0012), ($lo - 0.0016)) 5
+  Shot "compass" "compass" "open Compass" 2
+  Shot "compass" "satellites" "page Compass 1" 2
+  Shot "map" "finished" "open Map;map finish" 4
+
+  Write-Host "guidance"
+  [void](Nav "gps replay $Replay 1" 4)
+  Shot "map" "guidance" "place go $($places[0]);home;open Map" 5
+  Shot "map" "arrow" "map arrow" 1
+  [void](Nav "nav stop")
+
+  Write-Host "lists"
+  Shot "saved" "trips" "page Saved 0" 4
+  $demo = @(TripList | Where-Object { $_ -notin $before })
+  if (-not $demo) { throw "no demo trip" }
+  Shot "saved" "trip" "map trip $(TripBase $demo[0])" 6
+  Shot "saved" "places" "page Saved 1" 2
+  Shot "saved" "place" "page Map $($places[0])" 5
+
+  Write-Host "Home, starting where the replay is"
+  [void](Nav "home"); [void](Nav "open Map" 35)                     # the Map app remembers the position twice a minute
+  Open-Nav; Reset-Nav; [void](Wait-NavFor "\[SHELL\] ready" 20); Wait-Nav 15; Close-Nav
+  [void](Nav "gps replay $Replay 1" 4)
+  Shot "home" "page-1"
+  Shot "home" "page-2" "homepage 1" 1
+
+  Write-Host "Connect, Settings"
+  [void](Nav "wifi hotspot on" 5)
+  Shot "connect" "iphone" "page Connect 0" 3
+  Hide "$out\connect\iphone.png" 105 210 270 270 "#c9ced6"                    # the QR code and the password of the hotspot
+  Hide "$out\connect\iphone.png" 96 626 270 28 "#182429"
+  [void](Nav "wifi hotspot off" 2)
+  Shot "settings" "settings" "open Settings"
+  $n = @("", "time-zone", "storage", "files", "device", "touch-test")
+  foreach ($p in 1, 2, 3, 5) { Shot "settings" $n[$p] "page Settings $p" 2 }
+  [void](Nav "wifi off" 3)                                          # this page shows the name of the network
+  Shot "settings" $n[4] "page Settings 4" 2
+} finally {
+  Write-Host "cleaning up"
+  [void](Nav "trip stop" 2); [void](Nav "nav stop"); [void](Nav "gps live"); [void](Nav "home")
+  $new = @(TripList | Where-Object { $_ -notin $before })
+  foreach ($b in ($new | ForEach-Object { TripBase $_ })) { foreach ($e in "gpx", "csv", "json") { [void](Nav "sd rm $b.$e" 1) } }
+  foreach ($i in ($places | Sort-Object -Descending)) { [void](Nav "place rm $i") }
+  [void](Nav "wifi on" 2)                                           # the setting the device had before
 }
-if ($demoPlaces.Count) {
-  Shot "places" "list" "open Places" 3
-  Shot "places" "detail" "page Places $($demoPlaces[0]);open Places" 3
-  Nav "place go $($demoPlaces[0])" 2 | Out-Null
-  Shot "navigate" "place" "open Navigate" 4
-  Shot "map" "go-to" "open Map" 12
-  Shot "compass" "destination" "open Compass" 4
-  Shot "drive" "drive" "open Drive" 4
-  Nav "nav stop" 1 | Out-Null
-}
-Shot "navigate" "start" "open Navigate" 3
-Shot "trips" "record" "page Trips 0;open Trips" 3
-$stop = Nav "trip stop" 6
-Nav "gps live" 2 | Out-Null
-$base = [regex]::Match($stop, "saved (/data/trips/\S+?):").Groups[1].Value
-Write-Host "demo trip: $base"
-Shot "trips" "list" "page Trips 1;open Trips" 3
-Shot "trips" "totals" "page Trips 2;open Trips" 3
-if ($base) {
-  Nav "home" 1 | Out-Null
-  Nav "map trip $base" 12 | Out-Null
-  Shot "map" "trip" "" 1
-  Nav "home" 1 | Out-Null
-  Nav "gps replay $Replay 3" 10 | Out-Null                   # at the walk's start again: follow the demo trip forwards
-  Nav "nav follow $($base.Substring($base.LastIndexOf('/') + 1)) forward" 2 | Out-Null
-  Shot "navigate" "route" "open Navigate" 4
-  Nav "nav stop" 1 | Out-Null
-  Nav "gps live" 2 | Out-Null
-  Nav "home" 1 | Out-Null
-  foreach ($e in "gpx", "csv", "json") { Nav "sd rm $base.$e" 2 | Out-Null }
-}
-foreach ($i in ($demoPlaces | Sort-Object -Descending)) { Nav "place rm $i" 1 | Out-Null }
-Nav "home" 1 | Out-Null
-Nav "wifi on" 2 | Out-Null                                   # the setting the device had before
-Write-Host "done: $out"
+Write-Host "done: $out ($($new.Count) demo trips and $($places.Count) demo places deleted)"
