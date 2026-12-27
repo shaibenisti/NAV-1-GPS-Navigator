@@ -20,7 +20,7 @@ constexpr uint32_t MAGIC = 0x3142444E;                    // "NDB1"
 constexpr size_t MAX_BYTES = 48 * 1024;                   // [length u8][payload] per database entry
 constexpr uint16_t MAX_ENTRY = 164;                       // manual: largest MGA-DBD payload
 constexpr uint32_t REPLY_MS = 1200, DUMP_SILENCE_MS = 5000, CLOCK_WAIT_MS = 6000, ACK_WAIT_MS = 1500;
-constexpr uint32_t SAVE_FIRST_MS = 90000, SAVE_SECOND_MS = 300000, SAVE_EVERY_MS = 1200000;
+constexpr uint32_t SAVE_FIRST_MS = 90000, SAVE_SECOND_MS = 300000, SAVE_EVERY_MS = 1200000, SAVE_NOFIX_MS = 180000;
 constexpr uint32_t POS_ACC_CM = 100UL * 1000 * 100;       // the device may have travelled: 100 km
 constexpr int MAX_OUTSTANDING = 3;                        // entries sent but not acknowledged yet
 
@@ -46,7 +46,7 @@ uint8_t *s_buf = nullptr;                                 // PSRAM, only while s
 size_t s_len = 0, s_pos = 0;
 uint32_t s_entries = 0;                                   // in s_buf
 Header s_hdr = {};
-int s_sent = 0, s_accepted = 0, s_refused = 0;
+int s_sent = 0, s_accepted = 0, s_refused = 0, s_iniOk = 0;
 uint8_t s_refusal = 0;                                    // infoCode of the last refusal
 uint32_t s_lastSendMs = 0, s_lastRxMs = 0;
 bool s_dumpDone = false, s_timeSent = false, s_resend = false, s_overflow = false;
@@ -54,7 +54,7 @@ uint32_t s_dumpCount = 0;
 
 uint32_t s_nextSave = 0;                                  // millis(), 0 = not planned
 int s_saves = 0, s_dumpFails = 0;
-bool s_writing = false, s_testMode = false, s_testRun = false, s_testAided = false, s_testLost = false, s_firstFixSeen = false, s_replaySeen = false;
+bool s_writing = false, s_testMode = false, s_testRun = false, s_testAided = false, s_testLost = false, s_haveFile = false, s_firstFixSeen = false, s_replaySeen = false;
 uint32_t s_testMs = 0;
 String s_last = "nothing sent yet", s_lastSave = "not saved yet";
 
@@ -131,25 +131,29 @@ void toReady() { dropBuffer(); enter(St::Ready); }
 void beginSending() {
   s_resend = false;
   if (Location::snapshot().fix && !s_testRun) { s_last = "not needed: the module kept its fix"; toReady(); return; }
-  if (!loadFile()) { s_last = "nothing saved on the card yet"; toReady(); return; }
+  s_haveFile = loadFile();
+  if (!s_haveFile) {                                      // nothing saved yet: time and last position help a little
+    s_hdr = {};
+    Settings::lastPos(s_hdr.lat, s_hdr.lon);
+  }
   const char *err = s_link->txBegin(GPS_TX_TEST_PIN);
   if (*err) { s_last = String("not sent: ") + err; toReady(); return; }
-  s_sent = s_accepted = s_refused = 0;
+  s_sent = s_accepted = s_refused = s_iniOk = 0;
   s_refusal = 0;
   const GpsData d = Location::snapshot();
   s_timeSent = TimeService::valid() && (s_testRun || !(d.timeValid && d.dateValid && d.year >= 2024));
   if (s_timeSent) sendTime();
-  sendPosition();
+  if (s_hdr.lat || s_hdr.lon) sendPosition();
   s_lastSendMs = millis();
   enter(St::Sending);
 }
 
 void endSending() {
   s_link->txEnd();
-  char age[24] = "age unknown", b[160];
+  char age[24] = "age unknown", b[200];
   if (TimeService::valid() && s_hdr.savedAt > 0) snprintf(age, sizeof(age), "%.1f h old", (time(nullptr) - s_hdr.savedAt) / 3600.0);
-  snprintf(b, sizeof(b), "%d of %u entries sent (%s, %s) in %u ms, accepted %d, refused %d (reason %u)", s_sent, (unsigned)s_entries, age,
-           s_timeSent ? "with the time" : "without the time", (unsigned)(millis() - s_stMs), s_accepted, s_refused, (unsigned)s_refusal);
+  snprintf(b, sizeof(b), "%d of %u saved entries sent (%s, %s) in %u ms, accepted %d, refused %d (reason %u), time/position accepted %d", s_sent,
+           (unsigned)s_entries, s_haveFile ? age : "no file", s_timeSent ? "with the time" : "without the time", (unsigned)(millis() - s_stMs), s_accepted, s_refused, (unsigned)s_refusal, s_iniOk);
   s_last = b;
   Serial.printf("[GPSAID] %s\n", b);
   s_sd->line((String("# GPS start data: ") + b).c_str());
@@ -171,18 +175,20 @@ void updateSending() {
     return;
   }
   if (!s_link->txDone()) return;
-  if (open <= 0 || now - s_lastSendMs > ACK_WAIT_MS) endSending();
+  if ((s_len && open <= 0) || now - s_lastSendMs > ACK_WAIT_MS) endSending();
 }
 
 void finishDump() {
   const bool ok = s_dumpDone && !s_overflow && s_entries && s_entries == s_dumpCount;
   char b[120];
   const GpsData d = Location::snapshot();
-  if (ok && d.locValid && !Location::replaying()) {
+  if (ok && !Location::replaying()) {
     Header h = {};
     h.magic = MAGIC; h.bytes = s_len; h.entries = s_entries; h.crc = esp_rom_crc32_le(0, s_buf, s_len);
     h.savedAt = TimeService::valid() ? time(nullptr) : 0;
-    h.lat = d.lat; h.lon = d.lng; h.alt = d.altValid ? d.altM : 0;
+    if (d.fix) { h.lat = d.lat; h.lon = d.lng; h.alt = d.altValid ? d.altM : 0; }
+    else { h.lat = s_hdr.lat; h.lon = s_hdr.lon; h.alt = s_hdr.alt; }   // no fix yet: the position saved before
+    s_hdr = h;
     String f;
     const bool built = f.reserve(sizeof(h) + s_len) && f.concat((const uint8_t *)&h, sizeof(h)) && f.concat(s_buf, s_len);
     s_writing = built && s_sd->writeFileAsync(FILE_PATH, f);
@@ -195,23 +201,35 @@ void finishDump() {
   }
   s_lastSave = b;
   Serial.printf("[GPSAID] save: %s\n", b);
+  s_sd->line((String("# GPS save: ") + b).c_str());
   if (!s_writing) s_dumpFails++;
-  s_nextSave = (millis() + (s_writing ? (s_saves <= 1 ? SAVE_SECOND_MS : SAVE_EVERY_MS) : s_dumpFails < 3 ? 60000 : SAVE_EVERY_MS)) | 1;
+  s_nextSave = (millis() + (s_writing ? (!d.fix ? SAVE_NOFIX_MS : s_saves <= 1 ? SAVE_SECOND_MS : SAVE_EVERY_MS) : s_dumpFails < 3 ? 60000 : SAVE_EVERY_MS)) | 1;
   dropBuffer();
   enter(St::SaveGsvOn);
 }
 
 bool moduleReady() { return GpsConfig::settled() && GpsConfig::state() == GpsConfig::State::Applied && s_link->linkUp(GPS_LINK_TIMEOUT_MS); }
 
+// Only when the saved data is in the module already (else a poorer database would replace it) and the time is known.
+bool canSaveWithoutFix(const GpsData &d) {
+  return d.timeValid && d.dateValid && d.year >= 2024 && (s_accepted > 0 || !s_haveFile);
+}
+
 void trackFix(const GpsData &d) {
   static uint32_t fixSince = 0;
   if (Location::replaying()) { s_replaySeen = true; fixSince = 0; return; }
-  if (!d.fix) { fixSince = 0; s_testLost = true; return; }
+  if (!d.fix) {
+    fixSince = 0;
+    s_testLost = true;
+    // Weak signals: what the module has collected so far is worth keeping even without a fix.
+    if (!s_testMode && !s_nextSave && canSaveWithoutFix(d)) s_nextSave = (millis() + SAVE_NOFIX_MS) | 1;
+    return;
+  }
   if (!fixSince) {
     fixSince = millis() | 1;
-    if (!s_testMode && !s_nextSave) s_nextSave = (fixSince + SAVE_FIRST_MS) | 1;
+    if (!s_testMode && (!s_nextSave || !s_saves)) s_nextSave = (fixSince + SAVE_FIRST_MS) | 1;
   }
-  char b[200];
+  char b[300];
   if (!s_firstFixSeen && !s_replaySeen) {
     s_firstFixSeen = true;
     snprintf(b, sizeof(b), "first fix %.1f s after the start; start data: %s", d.ttffMs / 1000.0, s_last.c_str());
@@ -247,6 +265,9 @@ void GpsAssist::onMga(uint8_t id, const uint8_t *p, uint16_t len) {
     memcpy(s_buf + s_len + 1, p, len);
     s_len += 1 + len;
     s_entries++;
+  } else if (id == MGA_ACK && len >= 8 && p[3] == MGA_INI) {
+    if (p[0] == 1) s_iniOk++;
+    else Serial.printf("[GPSAID] time/position refused (type %02X, reason %u)\n", p[4], (unsigned)p[2]);
   } else if (id == MGA_ACK && len >= 8 && p[3] == MGA_DBD) {
     if (s_st == St::SaveDump) {                           // end of the dump: how many entries were sent
       s_dumpCount = p[4] | (p[5] << 8) | ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
@@ -304,7 +325,7 @@ void GpsAssist::update() {
         if (d.fix) s_resend = false; else beginSending();
         break;
       }
-      if (s_nextSave && (int32_t)(now - s_nextSave) >= 0 && d.fix && !Location::replaying() && !s_testRun && s_sd->mounted() && !s_sd->writingAsync()) {
+      if (s_nextSave && (int32_t)(now - s_nextSave) >= 0 && (d.fix || canSaveWithoutFix(d)) && !Location::replaying() && !s_testRun && s_sd->mounted() && !s_sd->writingAsync()) {
         s_nextSave = 0;
         if (needBuffer()) enter(St::SaveGsvOff);
       }
@@ -330,8 +351,9 @@ void GpsAssist::update() {
 }
 
 bool GpsAssist::saveNow() {
-  if (s_st != St::Ready || !Location::snapshot().fix) return false;
-  s_nextSave = millis() | 1;
+  if (s_st != St::Ready || Location::replaying() || !needBuffer()) return false;   // also without a fix
+  s_nextSave = 0;
+  enter(St::SaveGsvOff);
   return true;
 }
 

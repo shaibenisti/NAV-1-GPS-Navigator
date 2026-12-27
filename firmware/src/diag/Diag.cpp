@@ -768,7 +768,7 @@ bool Diag::command(const char *line, Print &o) {
       GpsConfig::status(o);
     } else if (sub == "aid") {         // saved orbits for a faster first fix
       const String v = nextArg(p);
-      if (v == "save") o.println(GpsAssist::saveNow() ? "[GPSAID] saving" : "[GPSAID] not now: no fix, or busy");
+      if (v == "save") o.println(GpsAssist::saveNow() ? "[GPSAID] saving" : "[GPSAID] not now: busy");
       else if (v == "cold" || v == "aided") o.println(GpsAssist::test(v == "aided") ? "[GPSAID] test: the module forgot everything, waiting for the fix" : "[GPSAID] not now: busy");
       else GpsAssist::status(o);
     } else if (sub == "simloss") {     // test: module back on defaults + restarted, as after a power loss (GpsConfig not told)
