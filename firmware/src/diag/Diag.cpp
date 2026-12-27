@@ -22,6 +22,7 @@
 #include "../services/Assets.h"
 #include "../services/Ota.h"
 #include "../services/Backlight.h"
+#include "../services/GpsAssist.h"
 #include "../services/GpsConfig.h"
 #include "../services/Places.h"
 #include "../services/Navigator.h"
@@ -622,7 +623,7 @@ bool Diag::command(const char *line, Print &o) {
     o.println("[HELP] wifi scan | wifi list | wifi connect \"ssid\" [pass] | wifi forget | wifi on|off | wifi hotspot on|off");
     o.println("[HELP] ble on|off   |  UI: open <app>  page <App> <n>  files <folder>  home  |  probes: flash  swipe  bench  races  pulse 0|1");
     o.println("[HELP] backlight [10..100] | backlight dim <seconds, 0 = never> | backlight wake");
-    o.println("[HELP] trip start|stop|status|list   gps replay <file.NMEA> [speed] | gps live (replay a recorded session) | gps profile [factory|galileo] | gps ubxtest | gps ubx");
+    o.println("[HELP] trip start|stop|status|list   gps replay <file.NMEA> [speed] | gps live (replay a recorded session) | gps profile [factory|galileo] | gps aid [save|cold|aided] | gps ubxtest | gps ubx");
     o.println("[HELP] sd ls [dir] | sd cat <path> | sd dir [dir] | sd df | sd rm <path> | sd put <path> <size> (sdput.ps1)");
     o.println("[HELP] ota arm|disarm|status|reject   (firmware update over Wi-Fi: tools/scripts/ota.ps1)");
     o.println("[HELP] place list | place add <lat> <lon> \"name\" | place rename <i> \"name\" | place rm <i> | place go <i>");
@@ -765,6 +766,11 @@ bool Diag::command(const char *line, Print &o) {
       else if (v == "galileo") GpsConfig::setProfile(1);
       else if (v.length()) o.println("[GPSCFG] usage: gps profile [factory|galileo]");
       GpsConfig::status(o);
+    } else if (sub == "aid") {         // saved orbits for a faster first fix
+      const String v = nextArg(p);
+      if (v == "save") o.println(GpsAssist::saveNow() ? "[GPSAID] saving" : "[GPSAID] not now: no fix, or busy");
+      else if (v == "cold" || v == "aided") o.println(GpsAssist::test(v == "aided") ? "[GPSAID] test: the module forgot everything, waiting for the fix" : "[GPSAID] not now: busy");
+      else GpsAssist::status(o);
     } else if (sub == "simloss") {     // test: module back on defaults + restarted, as after a power loss (GpsConfig not told)
       const uint8_t clr[13] = { 0x1A, 0, 0, 0, 0, 0, 0, 0, 0x1A, 0, 0, 0, 0x01 };   // CFG-CFG clear + load MSG/NAV/RXM, BBR
       const uint8_t rst[4] = { 0, 0, 0x00, 0 };                                       // CFG-RST hot, hardware reset

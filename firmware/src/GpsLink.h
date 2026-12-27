@@ -49,6 +49,14 @@ public:
   // Returns "" on success, else why nothing was sent.
   const char *sendUbxOnce(int txPin, uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len);
 
+  // The same in steps, for many messages without blocking (GpsAssist): txBegin() checks and takes the pin,
+  // txQueue() puts a message into the UART TX buffer (false = no room yet), txEnd() releases the pin
+  // (cuts off what is not out yet: wait for txDone()).
+  const char *txBegin(int txPin);
+  bool txQueue(uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len);
+  bool txDone();
+  void txEnd();
+
   void begin(HardwareSerial &port, int rxPin, uint32_t baud, size_t rxBufferSize);
   void update();                                   // call every loop(); never blocks
 
@@ -95,4 +103,5 @@ private:
   UbxHandler _ubxHandler = nullptr;
   void *_ubxCtx = nullptr;
   uint32_t _expectRestartUntil = 0;
+  int _txPin = -1;                                 // held between txBegin() and txEnd()
 };

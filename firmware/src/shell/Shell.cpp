@@ -23,6 +23,7 @@
 #include "../services/TripRecorder.h"
 #include "../services/WebService.h"
 #include "../services/Location.h"
+#include "../services/GpsAssist.h"
 #include "../services/GpsConfig.h"
 #include "../services/Storage.h"
 #include "../services/Assets.h"
@@ -748,6 +749,7 @@ void updateServices() {
   TIMED("sd", s_sd.update(SD_FLUSH_MS));
   TIMED("settings", Settings::update());
   TIMED("gpscfg", GpsConfig::update());
+  TIMED("gpsaid", GpsAssist::update());
   TIMED("wifi", WifiService::update());
   TIMED("time", TimeService::update());
   TIMED("replay", GpsReplay::update());
@@ -846,6 +848,7 @@ void Shell::begin(GpsLink &link, GpsParser &parser, bool parserSelfTestOk) {
   Storage::begin(s_sd);
   Settings::begin();
   Settings::attachSd(s_sd);               // /system/settings.json edited on a PC wins
+  GpsAssist::begin(link, s_sd);           // orbits saved on the card -> faster first fix (after GpsConfig is done)
   GpsConfig::begin(link);                 // GPS module profile (checked ~3 s after start, then after module reboots)
   Backlight::begin();                     // brightness + dim-when-idle from Settings
   LvglPort::setTouchGate(Backlight::touchGate);

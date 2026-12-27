@@ -37,6 +37,7 @@ namespace GpsConfig {
     Failed,       // see lastError(); the module was left on (or reverted to) its defaults when possible
   };
 
+  bool settled();                        // no transaction running or scheduled (GpsAssist talks to the module only then)
   void begin(GpsLink &link);
   void update();                        // UI loop
 

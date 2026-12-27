@@ -1,12 +1,14 @@
 #include "GpsLink.h"
 
 #include <driver/gpio.h>
+#include <driver/uart.h>
 #include <esp_rom_gpio.h>
 #include <soc/gpio_sig_map.h>
 
 void GpsLink::begin(HardwareSerial &port, int rxPin, uint32_t baud, size_t rxBufferSize) {
   _port = &port;
   _port->setRxBufferSize(rxBufferSize);                 // must precede begin()
+  _port->setTxBufferSize(1024);                         // txQueue() never blocks
   _port->begin(baud, SERIAL_8N1, rxPin, -1);            // RX only
 }
 
@@ -19,8 +21,8 @@ void GpsLink::update() {
     _stats.bytes++;
     _lastByteMs = millis();
     _gotByte = true;
+    if (handleUbxByte((uint8_t)c)) continue;            // binary replies are not part of the NMEA log
     if (_echo) _echo->write((uint8_t)c);
-    if (handleUbxByte((uint8_t)c)) continue;
     handleByte((char)c);
   }
 }
@@ -73,9 +75,10 @@ bool GpsLink::handleUbxByte(uint8_t c) {
   }
 }
 
-const char *GpsLink::sendUbxOnce(int txPin, uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len) {
+const char *GpsLink::txBegin(int txPin) {
   if (!_port) return "GPS UART not started";
-  if (txPin < 0 || len > 256 || (len && !payload)) return "bad arguments";
+  if (txPin < 0) return "bad arguments";
+  if (_txPin >= 0) return "a transfer to the module is running";
   const gpio_num_t pin = (gpio_num_t)txPin;
 
   // 1. Idle check: the GPS RX line is held HIGH by the board's pull-up (R5). If it reads LOW even so
@@ -89,13 +92,6 @@ const char *GpsLink::sendUbxOnce(int txPin, uint8_t cls, uint8_t id, const uint8
   gpio_pulldown_dis(pin);
   if (level != 1) return "pin reads LOW with the pull-down on - not an idle GPS RX line, nothing sent";
 
-  uint8_t f[8 + 256];
-  f[0] = 0xB5; f[1] = 0x62; f[2] = cls; f[3] = id; f[4] = len & 0xFF; f[5] = len >> 8;
-  if (len) memcpy(f + 6, payload, len);
-  uint8_t a = 0, b = 0;
-  for (uint16_t i = 2; i < 6 + len; i++) { a += f[i]; b += a; }
-  f[6 + len] = a; f[7 + len] = b;
-
   // 2. Open-drain (only ever pulls LOW; HIGH comes from the pull-up), weakest drive, level HIGH before
   //    the output is enabled; then UART1 TX (GPS_UART = Serial1) is routed to the pin. The Arduino
   //    UART keeps TX unattached (-1): this bypasses its pin bookkeeping on purpose.
@@ -103,13 +99,38 @@ const char *GpsLink::sendUbxOnce(int txPin, uint8_t cls, uint8_t id, const uint8
   gpio_set_direction(pin, GPIO_MODE_INPUT_OUTPUT_OD);
   gpio_set_drive_capability(pin, GPIO_DRIVE_CAP_0);
   esp_rom_gpio_connect_out_signal(txPin, U1TXD_OUT_IDX, false, false);
-  _port->write(f, 8 + len);
-  _port->flush();                                       // until the last stop bit is out
-
-  // 3. Release: plain GPIO (level HIGH, open-drain = released), then input only.
-  esp_rom_gpio_connect_out_signal(txPin, SIG_GPIO_OUT_IDX, false, false);
-  gpio_set_direction(pin, GPIO_MODE_INPUT);
+  _txPin = txPin;
   return "";
+}
+
+bool GpsLink::txQueue(uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len) {
+  if (_txPin < 0 || len > 256 || (len && !payload) || _port->availableForWrite() < 8 + len) return false;
+  uint8_t f[8 + 256];
+  f[0] = 0xB5; f[1] = 0x62; f[2] = cls; f[3] = id; f[4] = len & 0xFF; f[5] = len >> 8;
+  if (len) memcpy(f + 6, payload, len);
+  uint8_t a = 0, b = 0;
+  for (uint16_t i = 2; i < 6 + len; i++) { a += f[i]; b += a; }
+  f[6 + len] = a; f[7 + len] = b;
+  return _port->write(f, 8 + len) == (size_t)(8 + len);
+}
+
+bool GpsLink::txDone() { return uart_wait_tx_done(UART_NUM_1, 0) == ESP_OK; }
+
+// Release: plain GPIO (level HIGH, open-drain = released), then input only.
+void GpsLink::txEnd() {
+  if (_txPin < 0) return;
+  esp_rom_gpio_connect_out_signal(_txPin, SIG_GPIO_OUT_IDX, false, false);
+  gpio_set_direction((gpio_num_t)_txPin, GPIO_MODE_INPUT);
+  _txPin = -1;
+}
+
+const char *GpsLink::sendUbxOnce(int txPin, uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len) {
+  if (len > 256 || (len && !payload)) return "bad arguments";
+  const char *err = txBegin(txPin);
+  if (*err) return err;
+  const bool ok = txQueue(cls, id, payload, len) && uart_wait_tx_done(UART_NUM_1, pdMS_TO_TICKS(1500)) == ESP_OK;
+  txEnd();
+  return ok ? "" : "the UART did not send it";
 }
 
 void GpsLink::handleByte(char c) {

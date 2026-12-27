@@ -56,10 +56,11 @@ public:
   bool readFile(const char *path, String &out, size_t maxBytes = 4096);   // small files only
   bool writeFile(const char *path, const char *text);                      // replaces; small files only
   bool writeFile(const char *path, const uint8_t *data, size_t n);         // replaces (blocks while writing)
-  bool writeFileSafe(const char *path, const char *text);   // replaces through <path>.tmp: a power cut never leaves half a file
+  bool writeFileSafe(const char *path, const uint8_t *data, size_t n);
+  bool writeFileSafe(const char *path, const char *text) { return writeFileSafe(path, (const uint8_t *)text, strlen(text)); }   // replaces through <path>.tmp: a power cut never leaves half a file
   bool recoverFile(const char *path);                      // before the first read of such a file
   // writeFileSafe() in a background task (creates the parent folders). A small file rewrite takes
-  // ~0.5 s on the 256 GB card - too long for the UI loop. false = busy / no card.
+  // ~0.5 s on the 256 GB card - too long for the UI loop. The String may hold binary data. false = busy / no card.
   bool writeFileAsync(const char *path, const String &text);
   bool writingAsync() const { return _wBusy; }
   bool asyncWriteFailed() const { return _wFailed; }

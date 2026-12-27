@@ -329,11 +329,10 @@ bool SdLog::writeFile(const char *path, const uint8_t *data, size_t n) {
 
 // Replaces a file so that a power cut never leaves half of it: the new content goes to "<path>.tmp" first and takes the
 // real name only once it is complete. Interrupted between the two renames -> recoverFile() at the next start.
-bool SdLog::writeFileSafe(const char *path, const char *text) {
+bool SdLog::writeFileSafe(const char *path, const uint8_t *data, size_t n) {
   if (!_mounted) return false;
   const String tmp = String(path) + ".tmp";
-  const size_t n = strlen(text);
-  if (!writeFile(tmp.c_str(), (const uint8_t *)text, n)) return false;
+  if (!writeFile(tmp.c_str(), data, n)) return false;
   if (fileSize(tmp.c_str()) != (int32_t)n) return false;
   lockCard();
   if (SD.exists(path)) SD.remove(path);
@@ -1034,7 +1033,8 @@ void SdLog::writeTask(void *self) {
   SdLog &s = *(SdLog *)self;
   String dir = s._wPath;
   dir = dir.substring(0, max(dir.lastIndexOf('/'), 0));
-  const bool ok = (!dir.length() || s.mkdirs(dir.c_str())) && s.writeFileSafe(s._wPath, s._wData.c_str());
+  const bool ok = (!dir.length() || s.mkdirs(dir.c_str())) && s.writeFileSafe(s._wPath, (const uint8_t *)s._wData.c_str(), s._wData.length());
+  s._wData = String();
   s._wFailed = !ok;
   s._wBusy = false;
   vTaskDelete(nullptr);

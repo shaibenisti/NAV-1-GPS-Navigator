@@ -1,5 +1,6 @@
 #include "GpsConfig.h"
 
+#include "GpsAssist.h"
 #include "Settings.h"
 #include "../GpsLink.h"
 #include "../../config.h"
@@ -8,6 +9,7 @@ namespace {
 
 // ---- UBX identifiers (u-blox M8, protocol 18) ------------------------------------------------
 constexpr uint8_t CLS_ACK = 0x05, ACK_NAK = 0x00, ACK_ACK = 0x01;
+constexpr uint8_t CLS_MGA = 0x13;                        // assistance: GpsAssist
 constexpr uint8_t CLS_CFG = 0x06, CFG_MSG = 0x01, CFG_RST = 0x04, CFG_CFG = 0x09, CFG_NMEA = 0x17, CFG_GNSS = 0x3E;
 constexpr uint8_t NMEA_CLS = 0xF0, NMEA_GLL = 0x01, NMEA_VTG = 0x05;
 constexpr uint8_t GNSS_ID_GPS = 0, GNSS_ID_SBAS = 1, GNSS_ID_GAL = 2, GNSS_ID_GLO = 6, GNSS_ID_QZSS = 5;
@@ -41,6 +43,9 @@ uint8_t s_gllRate = 0xFF, s_vtgRate = 0xFF;              // from the last check 
 void onUbx(uint8_t cls, uint8_t id, const uint8_t *p, uint16_t len, void *) {
   if (cls == CLS_ACK && len >= 2) {
     s_rx.ackCls = p[0]; s_rx.ackId = p[1]; s_rx.ackOk = id == ACK_ACK; s_rx.ackSeq++;
+    GpsAssist::onAck(p[0], p[1], id == ACK_ACK);
+  } else if (cls == CLS_MGA) {
+    GpsAssist::onMga(id, p, len);
   } else if (cls == CLS_CFG && id == CFG_GNSS && len >= 4 && len <= sizeof(s_rx.gnss) && (len - 4) % 8 == 0) {
     memcpy(s_rx.gnss, p, len); s_rx.gnssLen = len; s_rx.gnssSeq++;
   } else if (cls == CLS_CFG && id == CFG_NMEA && len >= 4 && len <= sizeof(s_rx.nmea)) {
@@ -351,6 +356,7 @@ void GpsConfig::update() {
   s_settleUntil = now + BOOT_SETTLE_MS;
 }
 
+bool GpsConfig::settled() { return s_phase == Phase::None && !s_checkAt; }
 int GpsConfig::profile() { return Settings::gpsProfile(); }
 
 void GpsConfig::setProfile(int p) {
