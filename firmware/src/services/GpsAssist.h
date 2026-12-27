@@ -5,7 +5,7 @@
 //  download the orbits from the sky again. NAV-1 keeps them on the card (u-blox M8 protocol 18,
 //  UBX-13003221, "Preserving information during power-off: database dump"):
 //    save     while there is a fix: UBX-MGA-DBD poll -> /system/gps-orbits.bin
-//             (90 s after the fix, 5 min later, then every 20 min; before the fix every 3 min)
+//             (15 s after the fix, every 45 s in its first 3 min, then every 5 min; before the fix every minute)
 //    restore  after each module start, once GpsConfig is done: time (if the clock is set),
 //             last position, then the saved database
 //  AssistNow Autonomous is switched on (CFG-NAVX5, RAM only): the module extends the orbits it

@@ -20,7 +20,8 @@ constexpr uint32_t MAGIC = 0x3142444E;                    // "NDB1"
 constexpr size_t MAX_BYTES = 48 * 1024;                   // [length u8][payload] per database entry
 constexpr uint16_t MAX_ENTRY = 164;                       // manual: largest MGA-DBD payload
 constexpr uint32_t REPLY_MS = 1200, DUMP_SILENCE_MS = 5000, CLOCK_WAIT_MS = 6000, ACK_WAIT_MS = 1500;
-constexpr uint32_t SAVE_FIRST_MS = 90000, SAVE_SECOND_MS = 300000, SAVE_EVERY_MS = 1200000, SAVE_NOFIX_MS = 180000;
+constexpr uint32_t SAVE_FIRST_MS = 15000, SAVE_EARLY_MS = 45000, SAVE_EVERY_MS = 300000, SAVE_NOFIX_MS = 60000;   // a save takes ~2 s
+constexpr uint32_t EARLY_MS = 180000;                     // the first minutes of a fix bring most of the orbits
 constexpr uint32_t POS_ACC_CM = 100UL * 1000 * 100;       // the device may have travelled: 100 km
 constexpr int MAX_OUTSTANDING = 3;                        // entries sent but not acknowledged yet
 
@@ -55,7 +56,7 @@ uint32_t s_dumpCount = 0;
 uint32_t s_nextSave = 0;                                  // millis(), 0 = not planned
 int s_saves = 0, s_dumpFails = 0;
 bool s_writing = false, s_testMode = false, s_testRun = false, s_testAided = false, s_testLost = false, s_haveFile = false, s_firstFixSeen = false, s_replaySeen = false;
-uint32_t s_testMs = 0;
+uint32_t s_testMs = 0, s_fixSince = 0;                    // s_fixSince: millis(), 0 = no fix
 String s_last = "nothing sent yet", s_lastSave = "not saved yet";
 
 void enter(St st) { s_st = st; s_stMs = millis(); s_cfg = {}; }
@@ -203,7 +204,7 @@ void finishDump() {
   Serial.printf("[GPSAID] save: %s\n", b);
   s_sd->line((String("# GPS save: ") + b).c_str());
   if (!s_writing) s_dumpFails++;
-  s_nextSave = (millis() + (s_writing ? (!d.fix ? SAVE_NOFIX_MS : s_saves <= 1 ? SAVE_SECOND_MS : SAVE_EVERY_MS) : s_dumpFails < 3 ? 60000 : SAVE_EVERY_MS)) | 1;
+  s_nextSave = (millis() + (s_writing ? (!d.fix ? SAVE_NOFIX_MS : millis() - s_fixSince < EARLY_MS ? SAVE_EARLY_MS : SAVE_EVERY_MS) : s_dumpFails < 3 ? 60000 : SAVE_EVERY_MS)) | 1;
   dropBuffer();
   enter(St::SaveGsvOn);
 }
@@ -216,18 +217,18 @@ bool canSaveWithoutFix(const GpsData &d) {
 }
 
 void trackFix(const GpsData &d) {
-  static uint32_t fixSince = 0;
-  if (Location::replaying()) { s_replaySeen = true; fixSince = 0; return; }
+  if (Location::replaying()) { s_replaySeen = true; s_fixSince = 0; return; }
   if (!d.fix) {
-    fixSince = 0;
+    s_fixSince = 0;
     s_testLost = true;
     // Weak signals: what the module has collected so far is worth keeping even without a fix.
     if (!s_testMode && !s_nextSave && canSaveWithoutFix(d)) s_nextSave = (millis() + SAVE_NOFIX_MS) | 1;
     return;
   }
-  if (!fixSince) {
-    fixSince = millis() | 1;
-    if (!s_testMode && (!s_nextSave || !s_saves)) s_nextSave = (fixSince + SAVE_FIRST_MS) | 1;
+  if (!s_fixSince) {
+    s_fixSince = millis() | 1;
+    const uint32_t at = (s_fixSince + SAVE_FIRST_MS) | 1;
+    if (!s_testMode && (!s_nextSave || (int32_t)(s_nextSave - at) > 0)) s_nextSave = at;
   }
   char b[300];
   if (!s_firstFixSeen && !s_replaySeen) {
