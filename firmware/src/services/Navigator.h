@@ -42,6 +42,7 @@ namespace Navigator {
   void begin();                          // resumes the guidance active before a restart
   void update();                         // UI loop (works once per second)
 
+  String resumedName();                  // destination begin() resumed ("" = none, a trip: its title): the Shell asks whether to go on
   bool goTo(const char *name, double lat, double lon);
   // Follow a trip (TripRecorder base path). Without `forceReverse` the direction is chosen by the
   // nearer end: standing at the trip's end means "take me back".

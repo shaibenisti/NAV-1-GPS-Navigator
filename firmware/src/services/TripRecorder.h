@@ -44,6 +44,7 @@ namespace TripRecorder {
   float currentKmh();
   uint32_t points();
   String name();
+  String base();                         // the running / last trip: its path without extension
 
   bool writeProblem();                   // recording, but the card does not take the data (retried every few seconds)
 

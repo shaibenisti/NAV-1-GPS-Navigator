@@ -135,6 +135,9 @@ void compute(double lat, double lon) {
 
 }  // namespace
 
+static String s_resumed;
+String Navigator::resumedName() { return s_resumed; }
+
 void Navigator::begin() {
   const String v = Settings::navState();
   if (v.length() < 3) return;
@@ -146,6 +149,8 @@ void Navigator::begin() {
   } else if (v[0] == 'R') {
     follow(v.substring(a + 1, b), v.substring(b + 1).c_str(), v[2] == '1', false);
   }
+  s_resumed = v.substring(b + 1);
+  if (!s_resumed.length()) s_resumed = "your route";
   Serial.printf("[NAV] resumed: %s '%s'\n", s_pend.on ? "route" : modeName(), s_pend.on ? s_pend.title.c_str() : s_name);
 }
 

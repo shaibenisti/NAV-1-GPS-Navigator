@@ -3,7 +3,10 @@
 #include <Arduino.h>
 #include <math.h>
 #include "../Display.h"
+#include "../services/Geo.h"
 #include "../services/Location.h"
+#include "../services/Settings.h"
+#include "Ui.h"
 #include "UiText.h"
 
 namespace {
@@ -12,42 +15,6 @@ constexpr float START_KMH = 3.0f, HOLD_KMH = 1.5f;      // as the Compass app
 bool s_moving = false;
 float s_heading = 0;
 
-struct ArrowData { float angle; uint32_t color; bool live; };
-
-void onDrawArrow(lv_event_t *e) {
-  lv_obj_t *o = lv_event_get_target_obj(e);
-  const ArrowData *a = (const ArrowData *)lv_obj_get_user_data(o);
-  if (!a) return;
-  lv_layer_t *layer = lv_event_get_layer(e);
-  lv_area_t c;
-  lv_obj_get_coords(o, &c);
-  const float cx = (c.x1 + c.x2) / 2.0f, cy = (c.y1 + c.y2) / 2.0f, r = (c.x2 - c.x1) / 2.0f;
-  const float th = a->angle * (float)M_PI / 180.0f, cs = cosf(th), sn = sinf(th);
-  // arrow in unit coordinates (up = -y): a head and a shaft, so the direction reads at a glance
-  const float P[7][2] = { { 0, -0.95f }, { 0.55f, -0.15f }, { -0.55f, -0.15f },        // head
-                          { 0.2f, -0.2f }, { -0.2f, -0.2f }, { 0.2f, 0.9f }, { -0.2f, 0.9f } };   // shaft
-  auto pt = [&](int i, lv_point_precise_t &p) {
-    const float x = P[i][0] * r, y = P[i][1] * r;
-    p.x = (lv_value_precise_t)(cx + x * cs - y * sn);
-    p.y = (lv_value_precise_t)(cy + x * sn + y * cs);
-  };
-  lv_draw_triangle_dsc_t td;
-  lv_draw_triangle_dsc_init(&td);
-  td.color = lv_color_hex(a->color);
-  td.opa = a->live ? LV_OPA_COVER : LV_OPA_40;
-  static const uint8_t T[3][3] = { { 0, 1, 2 }, { 3, 4, 5 }, { 4, 6, 5 } };
-  for (const auto &t : T) {
-    pt(t[0], td.p[0]); pt(t[1], td.p[1]); pt(t[2], td.p[2]);
-    lv_draw_triangle(layer, &td);
-  }
-}
-
-void onDeleteArrow(lv_event_t *e) {
-  lv_obj_t *o = lv_event_get_target_obj(e);
-  free(lv_obj_get_user_data(o));
-  lv_obj_set_user_data(o, nullptr);
-}
-
 // ---- keyboard dialog ----
 // Latin (LVGL's own maps) or Hebrew (the map below, standard Israeli layout). The text area only holds the
 // text in typed (logical) order; what is shown is a label above it in visual order (UiText), so Hebrew reads
@@ -55,7 +22,7 @@ void onDeleteArrow(lv_event_t *e) {
 lv_obj_t *s_kbOverlay = nullptr, *s_kbTa = nullptr, *s_kbShow = nullptr, *s_kbKb = nullptr, *s_kbLangLbl = nullptr;
 void (*s_kbDone)(const char *) = nullptr;
 int s_kbMaxBytes = 0;
-bool s_kbHebrew = false;
+bool s_kbHebrew = true, s_kbPrefer = true;   // shown now / chosen last
 
 const char *const KB_HE[] = {
   "\xd7\xa7", "\xd7\xa8", "\xd7\x90", "\xd7\x98", "\xd7\x95", "\xd7\x9f", "\xd7\x9d", "\xd7\xa4", LV_SYMBOL_BACKSPACE, "\n",   // ק ר א ט ו ן ם פ
@@ -98,7 +65,7 @@ void kbSetHebrew(bool he) {
   lv_label_set_text(s_kbLangLbl, he ? "ABC" : "\xd7\xa2\xd7\x91");   // the language a tap switches to: "עב"
 }
 
-void onKbLang(lv_event_t *) { kbSetHebrew(!s_kbHebrew); }
+void onKbLang(lv_event_t *) { kbSetHebrew(!s_kbHebrew); s_kbPrefer = s_kbHebrew; }
 
 void onKbText(lv_event_t *) {                             // typed: byte limit, then the visual copy
   const char *t = lv_textarea_get_text(s_kbTa);
@@ -106,41 +73,20 @@ void onKbText(lv_event_t *) {                             // typed: byte limit, 
   kbShowText();
 }
 
-void onKb(lv_event_t *e) {
-  const lv_event_code_t code = lv_event_get_code(e);
-  if (code != LV_EVENT_READY && code != LV_EVENT_CANCEL) return;
+void kbFinish(bool ok) {
   void (*done)(const char *) = s_kbDone;
-  char text[64];
+  char text[72];
   strlcpy(text, s_kbTa ? lv_textarea_get_text(s_kbTa) : "", sizeof(text));
   NavUi::keyboardClose();
-  if (done) done(code == LV_EVENT_READY ? text : nullptr);
+  if (done) done(ok ? text : nullptr);
+}
+
+void onKb(lv_event_t *e) {
+  const lv_event_code_t code = lv_event_get_code(e);
+  if (code == LV_EVENT_READY || code == LV_EVENT_CANCEL) kbFinish(code == LV_EVENT_READY);
 }
 
 }  // namespace
-
-lv_obj_t *NavUi::arrow(lv_obj_t *parent, int size, uint32_t color) {
-  lv_obj_t *o = lv_obj_create(parent);
-  lv_obj_remove_style_all(o);
-  lv_obj_set_size(o, size, size);
-  lv_obj_set_clickable(o, false);
-  ArrowData *a = (ArrowData *)malloc(sizeof(ArrowData));
-  if (a) { a->angle = 0; a->color = color; a->live = true; }
-  lv_obj_set_user_data(o, a);
-  lv_obj_add_event_cb(o, onDrawArrow, LV_EVENT_DRAW_MAIN, nullptr);
-  lv_obj_add_event_cb(o, onDeleteArrow, LV_EVENT_DELETE, nullptr);
-  return o;
-}
-
-void NavUi::setArrow(lv_obj_t *o, float angleDeg, bool live) {
-  ArrowData *a = o ? (ArrowData *)lv_obj_get_user_data(o) : nullptr;
-  if (!a) return;
-  while (angleDeg < 0) angleDeg += 360;
-  while (angleDeg >= 360) angleDeg -= 360;
-  if (fabsf(a->angle - angleDeg) < 1.0f && a->live == live) return;
-  a->angle = angleDeg;
-  a->live = live;
-  lv_obj_invalidate(o);
-}
 
 bool NavUi::heading(float &deg) {
   const GpsData d = Location::snapshot();
@@ -166,45 +112,76 @@ void NavUi::formatEta(uint32_t s, char *out, size_t n) {
   else snprintf(out, n, "%lu h %02lu", (unsigned long)(m / 60), (unsigned long)(m % 60));
 }
 
-void NavUi::keyboard(lv_obj_t *anyChild, const char *title, const char *initial, int maxBytes, void (*done)(const char *)) {
+bool NavUi::here(double &lat, double &lon) {
+  const GpsData d = Location::snapshot();
+  if (d.fix && d.locValid) { lat = d.lat; lon = d.lng; return true; }
+  return Settings::lastPos(lat, lon);
+}
+
+const char *NavUi::directionWord(float deg) {
+  static const char *const N[] = { "north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west" };
+  return N[(int)((deg + 22.5f) / 45.0f) & 7];
+}
+
+void NavUi::where(double lat, double lon, char *out, size_t n) {
+  double la, lo;
+  out[0] = 0;
+  if (!here(la, lo)) return;
+  char d[16];
+  Geo::formatDistance(Geo::distanceM(la, lo, lat, lon), d, sizeof(d));
+  snprintf(out, n, "%s, %s", d, directionWord((float)Geo::bearingDeg(la, lo, lat, lon)));
+}
+
+void NavUi::keyboard(lv_obj_t *anyChild, const char *title, const char *initial, int maxBytes, void (*done)(const char *), TextKind kind) {
   keyboardClose();
-  lv_obj_t *ov = lv_obj_create(lv_obj_get_screen(anyChild));
-  lv_obj_remove_style_all(ov);
-  lv_obj_set_size(ov, Display::UI_W, Display::UI_H);
-  lv_obj_set_style_bg_color(ov, lv_color_hex(0x10141C), 0);
-  lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
-  lv_obj_set_clickable(ov, true);                   // swallows taps
-  lv_obj_t *t = lv_label_create(ov);
-  lv_obj_set_style_text_font(t, &lv_font_montserrat_20, 0);
-  lv_obj_set_style_text_color(t, lv_color_white(), 0);
-  lv_obj_set_width(t, Display::UI_W - 48);
-  lv_label_set_text_fmt(t, "%s\n" LV_SYMBOL_OK " save   " LV_SYMBOL_KEYBOARD " cancel", title);
-  lv_obj_set_pos(t, 24, 60);
-  lv_obj_t *ta = lv_textarea_create(ov);              // holds the text; its own drawing is hidden (logical order)
+  const bool name = kind == TEXT_NAME;
+  lv_obj_t *ov = Ui::box(lv_obj_get_screen(anyChild), 0, 0, Ui::W, Ui::H, Ui::BG, 0);
+  lv_obj_set_clickable(ov, true);                      // swallows taps
+  Ui::header(ov, title, [](lv_event_t *) { kbFinish(false); });
+  UiText::setName(lv_obj_get_child(ov, 1), title);
+  Ui::label(ov, name ? "Name" : "Password", &nav_18, Ui::DIM, 22, 140);
+  lv_obj_t *ta = lv_textarea_create(ov);               // holds the text; its own drawing is hidden (logical order)
   lv_textarea_set_one_line(ta, true);
-  lv_obj_set_size(ta, Display::UI_W - 48 - 96, 56);
-  lv_obj_set_pos(ta, 24, 136);
+  lv_obj_set_size(ta, Ui::CW - 94, 72);
+  lv_obj_set_pos(ta, Ui::X, 168);
+  lv_obj_set_style_bg_color(ta, lv_color_hex(Ui::PANEL), 0);
+  lv_obj_set_style_radius(ta, 24, 0);
+  lv_obj_set_style_border_width(ta, 3, 0);
+  lv_obj_set_style_border_color(ta, lv_color_hex(Ui::LIME), 0);
   lv_obj_set_style_text_opa(ta, LV_OPA_TRANSP, 0);
   lv_obj_set_style_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
   lv_textarea_set_text(ta, initial ? initial : "");
-  s_kbShow = lv_label_create(ta);                      // the text as it reads (Hebrew right to left)
-  lv_obj_set_style_text_font(s_kbShow, &nav_he_20, 0);
-  lv_obj_set_style_text_color(s_kbShow, lv_color_white(), 0);
+  s_kbShow = Ui::cut(ta, "", &nav_28, Ui::TEXT, 0, 0, Ui::CW - 94 - 36);   // the text as it reads (Hebrew right to left)
   lv_obj_set_style_text_opa(s_kbShow, LV_OPA_COVER, 0);   // (the text area's transparent text is inherited)
-  lv_obj_set_width(s_kbShow, lv_pct(100));
   lv_label_set_long_mode(s_kbShow, LV_LABEL_LONG_CLIP);
   lv_obj_align(s_kbShow, LV_ALIGN_LEFT_MID, 0, 0);
-  lv_obj_t *lang = lv_button_create(ov);              // Latin <-> Hebrew
-  lv_obj_set_size(lang, 84, 56);
-  lv_obj_set_pos(lang, Display::UI_W - 24 - 84, 136);
-  lv_obj_add_event_cb(lang, onKbLang, LV_EVENT_CLICKED, nullptr);
-  s_kbLangLbl = lv_label_create(lang);
-  lv_obj_set_style_text_font(s_kbLangLbl, &nav_he_20, 0);
-  lv_obj_center(s_kbLangLbl);
+  lv_obj_t *lang = Ui::button(ov, Ui::X + Ui::CW - 84, 168, 84, 72, "", Ui::PLAIN, onKbLang);   // Latin <-> Hebrew
+  s_kbLangLbl = (lv_obj_t *)lv_obj_get_user_data(lang);
+  if (name) {                                          // quick names: car, home, lookout
+    static const char *const QUICK[] = { "\xd7\xa8\xd7\x9b\xd7\x91", "\xd7\x91\xd7\x99\xd7\xaa", "\xd7\xaa\xd7\xa6\xd7\xa4\xd7\x99\xd7\xaa" };
+    for (int i = 0; i < 3; i++) {
+      lv_obj_t *b = Ui::button(ov, Ui::X + i * 153, 254, 142, 56, "", Ui::PLAIN, [](lv_event_t *e) {
+        lv_textarea_set_text(s_kbTa, (const char *)lv_event_get_user_data(e));
+        kbShowText();
+      }, (void *)QUICK[i], nullptr, &nav_he_20);
+      UiText::setName((lv_obj_t *)lv_obj_get_user_data(b), QUICK[i]);
+    }
+  }
+  Ui::button(ov, Ui::X, name ? 324 : 260, Ui::CW, 72, name ? "Save" : "Connect", Ui::PRIMARY, [](lv_event_t *) { kbFinish(true); });
+  if (!name) Ui::label(ov, "NAV-1 remembers this network.", &nav_18, Ui::DIM, 22, 350);
   lv_obj_t *kb = lv_keyboard_create(ov);
-  lv_obj_set_size(kb, Display::UI_W, 320);
+  lv_obj_set_size(kb, Ui::W, 320);
   lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(Ui::PANEL), 0);
+  lv_obj_set_style_pad_all(kb, 6, 0);
+  lv_obj_set_style_pad_gap(kb, 6, 0);
   lv_obj_set_style_text_font(kb, &nav_he_20, LV_PART_ITEMS);
+  lv_obj_set_style_text_color(kb, lv_color_white(), LV_PART_ITEMS);
+  lv_obj_set_style_radius(kb, 12, LV_PART_ITEMS);
+  lv_obj_set_style_shadow_width(kb, 0, LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(Ui::RAISED), LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(Ui::BORDER), (lv_style_selector_t)LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_CHECKED);
+  lv_obj_set_style_bg_color(kb, lv_color_hex(Ui::MUTED), (lv_style_selector_t)LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_PRESSED);
   lv_keyboard_set_textarea(kb, ta);
   lv_obj_add_event_cb(kb, onKb, LV_EVENT_READY, nullptr);
   lv_obj_add_event_cb(kb, onKb, LV_EVENT_CANCEL, nullptr);
@@ -214,8 +191,8 @@ void NavUi::keyboard(lv_obj_t *anyChild, const char *title, const char *initial,
   s_kbKb = kb;
   s_kbDone = done;
   s_kbMaxBytes = maxBytes;
-  bool he = false;                                     // start in the language of the name being edited
-  for (const unsigned char *p = (const unsigned char *)(initial ? initial : ""); *p; p++) if (*p == 0xD7) { he = true; break; }
+  bool he = name && s_kbPrefer;                        // the language used last, else the one of the name being edited
+  if (initial && initial[0]) { he = false; for (const unsigned char *p = (const unsigned char *)initial; *p; p++) if (*p == 0xD7) { he = true; break; } }
   kbSetHebrew(he);
   kbShowText();
 }

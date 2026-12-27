@@ -20,15 +20,15 @@ using MapRender::H;
 
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)); }
 
-// Dark theme (same colours as tools/scripts/maprender.py)
-constexpr uint16_t C_BG = rgb(18, 22, 32), C_LAND = rgb(26, 32, 46), C_PARK = rgb(28, 56, 44), C_FOREST = rgb(24, 62, 42),
-                   C_FARM = rgb(30, 44, 40), C_IND = rgb(34, 38, 50), C_WATER = rgb(36, 78, 120), C_BUILD = rgb(44, 52, 70),
-                   C_CASE = rgb(10, 12, 18);
+// Dark theme: quiet greys, so the trip (lime), the way to go (blue) and the pins stand out
+constexpr uint16_t C_BG = rgb(18, 24, 30), C_LAND = rgb(18, 24, 30), C_PARK = rgb(24, 48, 36), C_FOREST = rgb(22, 52, 36),
+                   C_FARM = rgb(22, 34, 34), C_IND = rgb(22, 29, 36), C_WATER = rgb(24, 58, 88), C_BUILD = rgb(27, 35, 43),
+                   C_CASE = rgb(14, 18, 23);
 
 enum Road : uint8_t { R_OTHER, R_PATH, R_MINOR, R_MEDIUM, R_MAJOR, R_HIGHWAY, R_RAIL, R_COUNT };
-constexpr uint16_t ROAD_COL[R_COUNT] = { rgb(110, 118, 136), rgb(90, 100, 120), rgb(150, 158, 176), rgb(210, 214, 224),
-                                         rgb(240, 200, 90), rgb(255, 170, 60), rgb(120, 120, 140) };
-constexpr float ROAD_W[R_COUNT] = { 2.2f, 1.6f, 3.5f, 5.0f, 7.0f, 9.0f, 1.5f };
+constexpr uint16_t ROAD_COL[R_COUNT] = { rgb(48, 59, 70), rgb(44, 58, 62), rgb(56, 68, 80), rgb(74, 89, 104),
+                                         rgb(96, 113, 130), rgb(120, 138, 156), rgb(48, 56, 66) };
+constexpr float ROAD_W[R_COUNT] = { 1.9f, 1.4f, 3.0f, 4.3f, 6.0f, 7.7f, 1.3f };
 constexpr uint8_t ROAD_ORDER[R_COUNT] = { R_OTHER, R_RAIL, R_PATH, R_MINOR, R_MEDIUM, R_MAJOR, R_HIGHWAY };
 
 enum Land : uint8_t { L_NONE, L_PARK, L_FOREST, L_FARM, L_IND };
@@ -40,7 +40,7 @@ constexpr int MAX_RINGS = 2048;
 constexpr int MAX_EDGES = 16000;
 constexpr int MAX_TMP = 30000;             // features / values of one layer
 constexpr int TZ_MAX = 15;                 // the file's maximum zoom
-constexpr float ZMIN = 13.0f, ZMAX = 17.5f;
+constexpr float ZMIN = 10.0f, ZMAX = 17.5f;
 inline int tzFor(float zoom) { return zoom >= TZ_MAX ? TZ_MAX : (int)floorf(zoom); }   // tile zoom for a view zoom
 bool s_wantBuildings = true;               // below zoom 15 buildings are not drawn (nor indexed)
 
@@ -77,7 +77,7 @@ char s_path[48] = "";
 // zoom (15 .. 17.5 all use zoom-15 tiles) draws without touching the card. Least recently used tiles go first
 // once the cache holds more than CACHE_BYTES; the tiles of the frame being drawn are never evicted.
 constexpr int CACHE_N = 48;
-constexpr size_t CACHE_BYTES = 1536u * 1024;
+constexpr size_t CACHE_BYTES = 1536u * 1024, PSRAM_KEEP = 768u * 1024;
 struct Slot { Tile t; int z = -1; uint32_t used = 0; size_t bytes = 0; bool valid = false, empty = false, inUse = false; };
 Slot *s_cache = nullptr;
 uint32_t s_clock = 0, s_hits = 0, s_misses = 0;
@@ -276,8 +276,9 @@ Slot *lruSlot(bool validOnly) {
   return best;
 }
 
+// Also leaves PSRAM_KEEP for everybody else (web page, track lists): a dense city needs far bigger tiles than the country
 void trimCache(size_t limit) {
-  while (cacheBytes() > limit) {
+  while (cacheBytes() > limit || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < PSRAM_KEEP) {
     Slot *s = lruSlot(true);
     if (!s) break;
     dropSlot(*s);
@@ -301,7 +302,9 @@ Tile *cachedTile(int z, int x, int y) {
   if (!s) { s_err = "tile cache full"; return nullptr; }
   if (s->valid) dropSlot(*s);
   s->t.tx = x; s->t.ty = y;
-  if (!MapTiles::get(z, x, y, s->t.buf)) { s_err = MapTiles::lastError(); dropSlot(*s); return nullptr; }
+  bool got = MapTiles::get(z, x, y, s->t.buf);
+  if (!got) { trimCache(0); got = MapTiles::get(z, x, y, s->t.buf); }          // short of memory: without the tiles of older frames
+  if (!got) { s_err = MapTiles::lastError(); dropSlot(*s); return nullptr; }
   if (s->t.buf.len && !indexTile(s->t)) { s_err = "bad tile"; dropSlot(*s); return nullptr; }
   s->z = z;
   s->valid = true;
@@ -599,7 +602,7 @@ uint32_t *s_nameHash = nullptr;
 float (*s_namePos)[2] = nullptr;
 int s_nName = 0;
 
-constexpr uint16_t LBL_TEXT = rgb(236, 240, 248), LBL_HALO = rgb(12, 15, 22);
+constexpr uint16_t LBL_TEXT = rgb(200, 210, 220), LBL_HALO = C_CASE;
 
 uint32_t hashBytes(const uint8_t *s, size_t n) {
   uint32_t h = 2166136261u;
@@ -774,20 +777,18 @@ bool labelOnLine(const MapFont &font, const MapText::Run &run, uint32_t hash, in
   return false;
 }
 
-// A pin: a round head on a short stem, its name above it (if there is room)
+// A pin: a drop with a dark hole, its tip on the position; its name above it (if there is room)
 void drawPin(float x, float y, const MapRender::Pin &p) {
   if (x < -20 || x > W + 20 || y < -40 || y > H + 20) return;
   const bool dest = p.kind == MapRender::PIN_DEST;
-  const uint16_t col = dest ? rgb(229, 57, 53) : rgb(255, 202, 40);
-  const float r = dest ? 9.0f : 7.0f, hy = y - r - 6;              // the stem's foot is the position
-  for (int k = 0; k < 2; k++) {                                       // stem: dark outline, then colour
-    const float w = k ? 1.2f : 2.4f;
-    s_sx[0] = x; s_sy[0] = y; s_sx[1] = x; s_sy[1] = hy;
-    thickLine(0, 2, w * 2, k ? col : rgb(12, 15, 22));
-  }
-  disc(x, hy, r + 2.0f, rgb(12, 15, 22));
-  disc(x, hy, r, col);
-  disc(x, hy, r * 0.38f, dest ? rgb(255, 255, 255) : rgb(12, 15, 22));
+  const uint16_t col = dest ? rgb(255, 106, 94) : rgb(184, 243, 74);
+  const float r = dest ? 16.0f : 11.0f, hy = y - r * 1.75f;
+  for (int k = 0; k < 2; k++)                                         // dark outline, then the drop: discs growing from the tip
+    for (int i = 0; i <= 10; i++) {
+      const float u = i / 10.0f;
+      disc(x, y - (y - hy) * u, 1.0f + (r - 1.0f) * u + (k ? 0.0f : 2.5f), k ? col : C_CASE);
+    }
+  disc(x, hy, r * 0.38f, C_CASE);
   const float pinBox[4] = { x - r - 2, hy - r - 2, x + r + 2, y + 1 };
   MapText::Run run;                                                   // the name first: the pin's own box must not block it
   if (p.name[0] && MapText::layout(MAPFONT_SMALL, (const uint8_t *)p.name, strlen(p.name), run)) {
@@ -920,7 +921,7 @@ bool renderFrame(const MapRender::Req &rq) {
     vTaskDelay(1);
     if (aborted()) { endFrame(); return false; }
   }
-  // overlays: the route being followed (cyan), then the recording trip (orange) on top
+  // overlays: the route being followed (blue), then the trip (lime) on top
   auto overlay = [&](const float *srcLat, const float *srcLon, const int &srcN, float *copy, float wd, uint16_t col) {
     int n;
     portENTER_CRITICAL(&s_mux);
@@ -935,11 +936,11 @@ bool renderFrame(const MapRender::Req &rq) {
       s_sx[i] = pw + wx * cs - wy * sn;
       s_sy[i] = ph + wx * sn + wy * cs;
     }
-    thickLine(0, n, (wd + 3.0f) * sc, rgb(10, 12, 18));
+    thickLine(0, n, (wd + 6.0f) * sc, C_BG);
     thickLine(0, n, wd * sc, col);
   };
-  overlay(s_rtLat, s_rtLon, s_rtN, s_rtCopy, 7.0f, rgb(38, 198, 218));
-  overlay(s_trkLat, s_trkLon, s_trkN, s_trkCopy, 6.0f, rgb(255, 87, 34));
+  overlay(s_rtLat, s_rtLon, s_rtN, s_rtCopy, 7.0f, rgb(77, 163, 255));
+  overlay(s_trkLat, s_trkLon, s_trkN, s_trkCopy, 9.0f, rgb(184, 243, 74));
   if (aborted()) { endFrame(); return false; }
   {
     View views[MAX_TILES];

@@ -5,21 +5,21 @@
 //  tools/scripts/maprender.py.
 //
 //  The Map app asks for a view (request()); the newest request wins. When a frame is finished,
-//  poll() hands out the image once. begin() allocates ~2.2 MB PSRAM and starts the task, end() frees it.
+//  poll() hands out the image once. begin() allocates ~2.5 MB PSRAM and starts the task, end() frees it.
 // =============================================================================
 #pragma once
 
 #include <stdint.h>
 
 namespace MapRender {
-  constexpr int VIEW_W = 480, VIEW_H = 688;       // what the Map app shows
+  constexpr int VIEW_W = 480, VIEW_H = 800;       // the whole screen
   constexpr int MARGIN = 80;                      // the picture is this much larger on every side: the view slides over it
   constexpr int W = VIEW_W + 2 * MARGIN, H = VIEW_H + 2 * MARGIN;   // picture size
-  constexpr int AHEAD_Y = 130;                    // heading up: the position is this far below the middle
+  constexpr int AHEAD_Y = 60;                     // heading up: the position is this far below the middle
 
   struct Req {
     double lon = 0, lat = 0;
-    float zoom = 15.5f;                           // 13 .. 17.5 (tiles are z15 at most, higher zoom = magnified)
+    float zoom = 15.5f;                           // 10 .. 17.5 (tiles are z15 at most, higher zoom = magnified)
     bool headingUp = false;                       // true: the picture is turned so `heading` is up, the position sits below the middle
     float heading = 0;                            // degrees, used with headingUp
     uint32_t seq = 0;                             // set by request()

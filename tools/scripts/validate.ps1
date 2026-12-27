@@ -135,7 +135,7 @@ try {
   }
 
   # ---- 3. UI smoke test: open every app, RAM leak check, open timings -----------------------------
-  $uiApps = "GPS", "Trips", "Phone", "Files", "Settings", "Tools", "Navigate", "Places", "Drive"   # every app (Map / Compass: own checks)
+  $uiApps = "Saved", "Connect", "Settings"   # every app (Map / Compass: own checks)
   if ($runUi) {
     Write-Host "[3/5] UI smoke test ($UiCycles cycles)..." -ForegroundColor Cyan
     $before = Get-InternalFreeKB (Invoke-Nav "diag mem" 0.6)
@@ -247,8 +247,8 @@ try {
       $g = Invoke-Nav "place go $i" 1.5
       $st = Invoke-Nav "nav" 1
       Add-Result "nav" ($(if ($g -match "going to 'NAV1 test'" -and $st -match "\[NAV\] place 'NAV1 test'") { "PASS" } else { "FAIL" })) "go to the place: $(($st -split "`n" | Select-String '\[NAV\]' | Select-Object -First 1))"
-      $o = Invoke-Nav "open Navigate" 2.5
-      Add-Result "nav" ($(if ($o -match "\[UI\] opened Navigate") { "PASS" } else { "FAIL" })) "Navigate screen while guiding"
+      $o = Invoke-Nav "open Map" 2.5
+      Add-Result "nav" ($(if ($o -match "\[UI\] opened Map") { "PASS" } else { "FAIL" })) "Map screen while guiding"
       [void](Invoke-Nav "home" 1)
       $s = Invoke-Nav "nav stop" 1
       $r = Invoke-Nav "place rm $i" 1
@@ -306,15 +306,15 @@ try {
       $td = Join-Path $PSScriptRoot "testdata"
       try {
         Send-NavFile ([Text.Encoding]::UTF8.GetBytes("{`n  `"time_zone`": `"UTC`",`n  `"device_name`": `"bad name!`"`n}`n")) "/system/settings.json"
-        Send-NavFile ([IO.File]::ReadAllBytes("$td\Notes.bin")) "/assets/icons/Places.bin"
+        Send-NavFile ([IO.File]::ReadAllBytes("$td\Notes.bin")) "/assets/icons/Connect.bin"
         Send-NavFile ([IO.File]::ReadAllBytes("$td\home.bin")) "/assets/wallpapers/home.bin"
-        Send-NavFile ([byte[]](1..40)) "/assets/icons/Drive.bin"
+        Send-NavFile ([byte[]](1..40)) "/assets/icons/Settings.bin"
         Reset-Nav
         $boot = Wait-NavFor "\[SHELL\] ready[^\r\n]*" $BootTimeout
         $tm = Invoke-Nav "diag time" 1
         $ok = $boot -match "\[SET\] /system/settings.json: 1 value\(s\) applied, 1 invalid ignored" -and $tm -match "zone UTC|\(UTC\)"
         Add-Result "sdfiles" ($(if ($ok) { "PASS" } else { "FAIL" })) "settings.json edited on the PC: time zone applied at boot, invalid device name ignored"
-        $ok = $boot -match "\[ASSET\] 2 loaded, 1 ignored" -and $boot -match "Drive.bin ignored: not an LVGL"
+        $ok = $boot -match "\[ASSET\] 2 loaded, 1 ignored" -and $boot -match "Settings.bin ignored: not an LVGL"
         Add-Result "sdfiles" ($(if ($ok) { "PASS" } else { "FAIL" })) "SD images: tile icon + wallpaper loaded, corrupt file ignored (built-in icon kept)"
         $sw = Invoke-Nav "swipe" 1.5
         Add-Result "sdfiles" ($(if ($sw -match "frame\s+1 stale=0") { "PASS" } else { "FAIL" })) "home page with the SD icon draws ($(if ($sw -match '\+\s*(\d+)ms frame') { $Matches[1] } else { '?' }) ms)"

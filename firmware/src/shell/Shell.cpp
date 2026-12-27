@@ -33,8 +33,12 @@
 #include "../services/Navigator.h"
 #include "../services/Odometer.h"
 #include "../services/Geo.h"
+#include "../ui/NavUi.h"
+#include "../ui/TripUi.h"
+#include "../ui/Ui.h"
 #include "../ui/UiText.h"
 #include "../apps/App.h"
+#include "HomeMap.h"
 
 namespace {
 
@@ -47,11 +51,9 @@ uint32_t s_lastLogMs = 0;
 // ---- UI objects -------------------------------------------------------------------
 lv_obj_t *s_home = nullptr;
 lv_obj_t *s_dots[2] = {};
-lv_obj_t *s_sbTime = nullptr, *s_sbGps = nullptr, *s_sbIcons = nullptr;
+lv_obj_t *s_sbTime = nullptr, *s_sbGps = nullptr;
 
 const Apps::Entry &app(int i) { return Apps::entry(i); }   // launcher registry (apps/Apps.cpp)
-constexpr int STATUS_H = 36;
-constexpr int TILE_W = 210, TILE_H = 210;       // portrait home: 2 columns x 3 rows
 
 // ---- measurement ------------------------------------------------------------------
 struct PhaseStats {
@@ -153,19 +155,30 @@ void printPhase(const char *name) {
   s_phase = PhaseStats();
 }
 
-// ---- UI: home (transition model) ----------------------------------------------------------
-//  - swipe/flick left/right anywhere on Home -> instant page switch (never counts as a tap)
-//  - tap a tile -> tile zoom (Transitions::zoomOpen), then the app screen appears
-//  - Back -> instant Home + pulse on the tile the app came from
+// ---- UI: home ------------------------------------------------------------------------------
+//  Page 1: the map, Start trip, Saved. Page 2: Compass, Connect, Settings. The clock is on both.
+//  - swipe left/right anywhere on Home, the dots or the chevrons -> instant page switch (never counts as a tap)
+//  - tap a card -> it zooms (Transitions::zoomOpen), then the app screen appears
+//  - Home button of an app -> instant Home + pulse on the card the app came from
 constexpr int PAGES = 2;
 lv_obj_t *s_pages[PAGES] = {};
 lv_obj_t *s_tileBtn[Apps::COUNT] = {}, *s_tileIcon[Apps::COUNT] = {};
+lv_obj_t *s_clock = nullptr, *s_weekday = nullptr, *s_date = nullptr, *s_start = nullptr;
+lv_obj_t *s_savedThumb = nullptr, *s_savedCount = nullptr, *s_savedLast = nullptr;
+lv_obj_t *s_miniDial = nullptr, *s_miniHeading = nullptr, *s_miniSats = nullptr;
 int s_page = 0;
 int s_openedApp = -1;
 bool s_pulseOn = true;                 // console "pulse 0/1": A/B the Back highlight
 
+void updateHome();
+void openApp(int index);
+
 void setPageDots(int page) {
-  for (int i = 0; i < PAGES; i++) lv_obj_set_style_bg_opa(s_dots[i], i == page ? LV_OPA_COVER : LV_OPA_40, 0);
+  for (int i = 0; i < PAGES; i++) {
+    lv_obj_set_size(s_dots[i], i == page ? 34 : 12, 12);
+    lv_obj_set_pos(s_dots[i], 210 + i * 52 - (i == page ? 17 : 6), 764);
+    lv_obj_set_style_bg_color(s_dots[i], lv_color_hex(i == page ? Ui::LIME : Ui::MUTED), 0);
+  }
 }
 
 void showPage(int page) {
@@ -174,85 +187,149 @@ void showPage(int page) {
   for (int p = 0; p < PAGES; p++) lv_obj_set_hidden(s_pages[p], p != page);
   s_page = page;
   setPageDots(page);
+  updateHome();
 }
 
 void onHomeGesture(lv_event_t *) {
-  if (Transitions::zoomRunning()) return;
+  if (Transitions::zoomRunning() || Ui::asking()) return;
   lv_indev_t *indev = lv_indev_active();
   const lv_dir_t dir = lv_indev_get_gesture_dir(indev);
   if (dir == LV_DIR_LEFT) showPage(s_page + 1);
   else if (dir == LV_DIR_RIGHT) showPage(s_page - 1);
   else return;
-  lv_indev_wait_release(indev);        // LVGL would otherwise send CLICKED to the tile on release
+  lv_indev_wait_release(indev);        // LVGL would otherwise send CLICKED to the card on release
 }
-
-void openApp(int index);
 
 void onAppClicked(lv_event_t *e) {
   if (Transitions::zoomRunning()) return;
   openApp((int)(intptr_t)lv_event_get_user_data(e));
 }
 
-void addAppTile(lv_obj_t *page, int index, int col, int row) {
-  const Apps::Entry &a = app(index);
-  lv_obj_t *btn = lv_button_create(page);
-  s_tileBtn[index] = btn;
-  lv_obj_set_size(btn, TILE_W, TILE_H);
-  lv_obj_set_pos(btn, 15 + col * 240, 18 + row * 234);
-  lv_obj_set_style_radius(btn, HOME_TILE_STYLE >= 1 ? 28 : 0, 0);
-  lv_obj_set_style_shadow_width(btn, 0, 0);
-  lv_obj_set_style_bg_color(btn, lv_color_hex(a.color), 0);
-  if (HOME_TILE_STYLE >= 2) {
-    lv_obj_set_style_bg_grad_color(btn, lv_color_darken(lv_color_hex(a.color), LV_OPA_40), 0);
-    lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_VER, 0);
-  }
-  lv_obj_add_event_cb(btn, onAppClicked, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+void onStartTrip(lv_event_t *) {
+  if (Transitions::zoomRunning()) return;
+  if (Shell::startTrip()) openApp(Apps::indexOf("Map"));
+}
 
-  lv_obj_t *icon = lv_label_create(btn);
-  s_tileIcon[index] = icon;
-  lv_label_set_text(icon, a.icon);
-  lv_obj_set_style_text_font(icon, &lv_font_montserrat_48, 0);
-  lv_obj_align(icon, LV_ALIGN_CENTER, 0, -18);
+lv_obj_t *appCard(const char *name, int x, int y, int w, int h) {
+  const int i = Apps::indexOf(name);
+  lv_obj_t *c = Ui::box(s_pages[app(i).page], x, y, w, h, Ui::PANEL, 28);
+  Ui::tappable(c, Ui::RAISED, onAppClicked, (void *)(intptr_t)i);
+  s_tileBtn[i] = c;
+  return c;
+}
 
-  lv_obj_t *name = lv_label_create(btn);
-  lv_label_set_text(name, a.name);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_20, 0);
-  lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, -6);
+void appTile(const char *name, const char *icon, const char *sub, int x) {
+  lv_obj_t *c = appCard(name, x, 434, 218, 290);
+  s_tileIcon[Apps::indexOf(name)] = Ui::label(c, icon, &nav_icons_42, Ui::LIME, 22, 24);
+  Ui::label(c, name, &nav_28, Ui::TEXT, 22, 206);
+  Ui::label(c, sub, &nav_18, Ui::DIM, 22, 246);
 }
 
 void buildHome() {
   s_home = lv_obj_create(nullptr);
   lv_obj_set_scrollable(s_home, false);            // no scroll engine: gestures only
-  lv_obj_set_style_bg_color(s_home, lv_color_hex(0x1A2340), 0);
-  if (HOME_BG_GRADIENT) {
-    lv_obj_set_style_bg_grad_color(s_home, lv_color_hex(0x05070D), 0);
-    lv_obj_set_style_bg_grad_dir(s_home, LV_GRAD_DIR_VER, 0);
-  }
+  lv_obj_set_style_bg_color(s_home, lv_color_hex(Ui::BG), 0);
   lv_obj_add_event_cb(s_home, onHomeGesture, LV_EVENT_GESTURE, nullptr);
 
-  for (int page = 0; page < PAGES; page++) {
-    lv_obj_t *pg = lv_obj_create(s_home);
-    lv_obj_remove_style_all(pg);
-    lv_obj_set_size(pg, Display::UI_W, Display::UI_H - STATUS_H);
-    lv_obj_set_pos(pg, 0, STATUS_H);
-    lv_obj_set_scrollable(pg, false);
-    lv_obj_set_hidden(pg, page != 0);
-    s_pages[page] = pg;
-    for (int i = 0; i < 6; i++) addAppTile(pg, page * 6 + i, i % 2, i / 2);
+  s_clock = Ui::label(s_home, "--:--", &nav_digits_72, Ui::TEXT, 22, 66);
+  for (lv_obj_t **l : { &s_weekday, &s_date }) {
+    *l = Ui::label(s_home, "", l == &s_weekday ? &nav_23 : &nav_18, l == &s_weekday ? Ui::TEXT : Ui::DIM, 258, l == &s_weekday ? 70 : 102);
+    lv_obj_set_width(*l, 200);
+    lv_obj_set_style_text_align(*l, LV_TEXT_ALIGN_RIGHT, 0);
   }
-
-  for (int i = 0; i < PAGES; i++) {
-    s_dots[i] = lv_obj_create(s_home);
-    lv_obj_remove_style_all(s_dots[i]);
-    lv_obj_set_size(s_dots[i], 12, 12);
-    lv_obj_set_style_radius(s_dots[i], LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_dots[i], lv_color_white(), 0);
-    lv_obj_set_pos(s_dots[i], Display::UI_W / 2 - 16 + i * 22, Display::UI_H - 26);
+  for (int p = 0; p < PAGES; p++) {
+    s_pages[p] = Ui::group(s_home, 0, 0, Ui::W, Ui::H);
+    lv_obj_set_hidden(s_pages[p], p != 0);
+    // chevron to the other page
+    lv_obj_t *c = Ui::group(s_pages[p], p ? 0 : 400, 740, 80, 60);
+    lv_obj_set_clickable(c, true);
+    lv_obj_add_event_cb(c, [](lv_event_t *) { showPage(1 - s_page); }, LV_EVENT_CLICKED, nullptr);
+    Ui::label(c, p ? IC_BACK : IC_NEXT, &nav_icons_28, Ui::DIM, 26, 16);
   }
+  for (int i = 0; i < PAGES; i++) s_dots[i] = Ui::box(s_home, 0, 0, 12, 12, Ui::MUTED, 6);
   setPageDots(0);
+
+  // page 1
+  lv_obj_t *m = appCard("Map", Ui::X, 150, HomeMap::W, HomeMap::H);
+  HomeMap::create(m);
+  lv_obj_t *edge = Ui::group(m, 0, 0, HomeMap::W, HomeMap::H);
+  lv_obj_set_style_radius(edge, 28, 0);
+  lv_obj_set_style_border_width(edge, 2, 0);
+  lv_obj_set_style_border_color(edge, lv_color_hex(Ui::EDGE), 0);
+  lv_obj_t *pill = Ui::box(m, 14, 276, 120, 50, Ui::PANEL, 25);
+  Ui::label(pill, IC_MAP, &nav_icons_28, Ui::LIME, 18, 11);
+  Ui::label(pill, "Map", &nav_23, Ui::TEXT, 54, 11);
+  s_start = Ui::button(s_pages[0], Ui::X, 506, Ui::CW, 84, "Start trip", Ui::PRIMARY, onStartTrip, nullptr, nullptr, &nav_28);
+  lv_obj_t *s = appCard("Saved", Ui::X, 604, Ui::CW, 120);
+  s_savedThumb = TripUi::thumb(s, 14, 14, 92, Ui::BG);
+  Ui::label(s, "Saved", &nav_28, Ui::TEXT, 124, 12);
+  s_savedCount = Ui::label(s, "", &nav_18, Ui::DIM, 124, 50);
+  s_savedLast = Ui::label(s, "", &nav_18, Ui::DIM, 124, 78);
+  Ui::label(s, IC_NEXT, &nav_icons_28, Ui::DIM, 402, 46);
+
+  // page 2
+  lv_obj_t *c = appCard("Compass", Ui::X, 150, Ui::CW, 270);
+  s_miniDial = Ui::dial(c, 20, 60, 150);
+  Ui::label(c, "Compass", &nav_28, Ui::TEXT, 192, 66);
+  s_miniHeading = Ui::label(c, "--", &nav_48, Ui::TEXT, 192, 104);
+  s_miniSats = Ui::label(c, "", &nav_18, Ui::DIM, 192, 170);
+  appTile("Connect", IC_PHONE, "iPhone, Wi-Fi", Ui::X);
+  appTile("Settings", IC_GEAR, "Screen, storage", Ui::X + 230);
 }
 
-// Optional SD images (Assets): a tile icon replaces the built-in symbol, a wallpaper is drawn
+// Values on Home: twice a second while it is shown, and right before it is
+void updateHome() {
+  char b[64], t[24];
+  struct tm lt;
+  const bool clock = TimeService::local(lt);
+  if (clock) snprintf(b, sizeof(b), "%02d:%02d", lt.tm_hour, lt.tm_min); else strcpy(b, "--:--");
+  Apps::setText(s_clock, b);
+  static const char *const DAY[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+  static const char *const MONTH[] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+  if (clock) snprintf(b, sizeof(b), "%d %s", lt.tm_mday, MONTH[lt.tm_mon % 12]); else b[0] = 0;
+  Apps::setText(s_weekday, clock ? DAY[lt.tm_wday % 7] : "");
+  Apps::setText(s_date, b);
+
+  if (s_page == 0) {
+    const bool rec = TripRecorder::recording();
+    Ui::setButton(s_start, rec ? "Back to your trip" : "Start trip", rec ? Ui::PLAIN : Ui::PRIMARY);
+    const int trips = TripRecorder::count(), places = Places::count();
+    if (TripRecorder::loading()) strcpy(b, "Reading your trips");
+    else snprintf(b, sizeof(b), "%d %s, %d %s", trips, trips == 1 ? "trip" : "trips", places, places == 1 ? "place" : "places");
+    Apps::setText(s_savedCount, b);
+    static uint32_t rev = UINT32_MAX;
+    static bool loading = true;
+    if (rev != TripRecorder::revision() || loading != TripRecorder::loading()) {
+      rev = TripRecorder::revision();
+      loading = TripRecorder::loading();
+      static TripRecorder::Summary last;
+      if (!loading && TripRecorder::list(&last, 1) == 1) {
+        TripUi::distance(last.distanceKm, t, sizeof(t));
+        snprintf(b, sizeof(b), "Last trip %s", t);
+        TripUi::setThumb(s_savedThumb, last.base);
+      } else {
+        strcpy(b, loading ? "" : "Your trips and places");
+        TripUi::setThumb(s_savedThumb, "");
+      }
+      Apps::setText(s_savedLast, b);
+    }
+  } else {
+    const GpsData d = s_parser->snapshot(s_link->linkUp(GPS_LINK_TIMEOUT_MS));
+    static float shown = 0;
+    static bool seen = false;
+    float h;
+    const bool moving = NavUi::heading(h);
+    if (moving) { shown = h; seen = true; }
+    Ui::setDial(s_miniDial, 0, seen ? shown : 0, moving);
+    if (seen) snprintf(b, sizeof(b), "%s %.0f\xc2\xb0", Geo::cardinal(shown), shown); else strcpy(b, "--");
+    Apps::setText(s_miniHeading, b);
+    const unsigned n = d.fix ? d.satsUsed : d.satsInView();
+    snprintf(b, sizeof(b), "%u %s", n, n == 1 ? "satellite" : "satellites");
+    Apps::setText(s_miniSats, b);
+  }
+}
+
+// Optional SD images (Assets): an icon replaces the one of the Connect / Settings tile, a wallpaper is drawn
 // over the background colour. Without files nothing changes.
 void applyAssets() {
   const char *names[Apps::COUNT];
@@ -264,33 +341,47 @@ void applyAssets() {
     lv_obj_set_hidden(s_tileIcon[i], true);
     lv_obj_t *im = lv_image_create(s_tileBtn[i]);
     lv_image_set_src(im, img);
-    lv_obj_align(im, LV_ALIGN_CENTER, 0, -18);
+    lv_obj_set_pos(im, 22, 24);
   }
   if (const lv_image_dsc_t *w = Assets::wallpaper()) lv_obj_set_style_bg_image_src(s_home, w, 0);
 }
 
+// No SD card at the start: say it once, Home stays usable behind it
+lv_obj_t *s_noCard = nullptr;
+
+void showNoCard() {
+  s_noCard = Ui::box(s_home, 0, 0, Ui::W, Ui::H, Ui::BG, 0);
+  lv_obj_set_clickable(s_noCard, true);
+  lv_obj_align(Ui::label(s_noCard, IC_CARD, &nav_icons_120, Ui::AMBER, 0, 0), LV_ALIGN_TOP_MID, 0, 200);
+  Ui::centred(s_noCard, "Put in the SD card", &nav_34, Ui::TEXT, 20, 358, 440);
+  Ui::centred(s_noCard, "The map and your trips are saved on it. Speed and compass work without it.", &nav_20, Ui::DIM, 40, 416, 400);
+  Ui::button(s_noCard, Ui::X, 612, Ui::CW, 72, "Try again", Ui::PRIMARY, [](lv_event_t *) { ESP.restart(); });
+  Ui::button(s_noCard, Ui::X, 696, Ui::CW, 72, "Continue without it", Ui::PLAIN, [](lv_event_t *) { lv_obj_delete_async(s_noCard); s_noCard = nullptr; });
+}
+
+// Guidance was on when NAV-1 was switched off: go on with it?
+void askResume(const String &name) {
+  char n[64], q[96];
+  UiText::visual(name.c_str(), n, sizeof(n));
+  if (Navigator::mode() == Navigator::Mode::Route) strcpy(q, "Keep following the route?");
+  else snprintf(q, sizeof(q), "Keep going to %s?", n);
+  Ui::ask(s_home, q, "You were on the way when NAV-1 was switched off.", "Continue", Ui::PRIMARY, "No, just the map", [](bool yes) {
+    if (!yes) Navigator::stop();
+    openApp(Apps::indexOf("Map"));
+  });
+}
+
 // ---- UI: status bar (system layer, stays above every screen) -----------------------------
+lv_obj_t *s_sbRec = nullptr, *s_sbRecDot = nullptr, *s_sbGpsDot = nullptr;
+
 void buildStatusBar() {
-  lv_obj_t *bar = lv_obj_create(lv_layer_top());
-  lv_obj_remove_style_all(bar);
-  lv_obj_set_size(bar, Display::UI_W, STATUS_H);
-  lv_obj_set_style_bg_color(bar, lv_color_hex(0x000000), 0);
-  lv_obj_set_style_bg_opa(bar, LV_OPA_60, 0);
-
-  s_sbTime = lv_label_create(bar);
-  lv_obj_set_style_text_color(s_sbTime, lv_color_white(), 0);
-  lv_obj_align(s_sbTime, LV_ALIGN_LEFT_MID, 14, 0);
-  lv_label_set_text(s_sbTime, "--:--");
-
-  s_sbGps = lv_label_create(bar);
-  lv_obj_set_style_text_color(s_sbGps, lv_color_white(), 0);
-  lv_obj_align(s_sbGps, LV_ALIGN_CENTER, 0, 0);
-  lv_label_set_text(s_sbGps, "");
-
-  s_sbIcons = lv_label_create(bar);
-  lv_obj_set_style_text_color(s_sbIcons, lv_color_white(), 0);
-  lv_obj_align(s_sbIcons, LV_ALIGN_RIGHT_MID, -14, 0);
-  lv_label_set_text(s_sbIcons, "");
+  lv_obj_t *bar = Ui::box(lv_layer_top(), 0, 0, Ui::W, Ui::STATUS_H, Ui::BG, 0);
+  s_sbTime = Ui::label(bar, "NAV-1", &nav_18, Ui::TEXT, 22, 12);
+  s_sbRecDot = Ui::box(bar, 186, 16, 12, 12, Ui::RED, 6);
+  s_sbRec = Ui::label(bar, "", &nav_18, Ui::TEXT, 206, 12);
+  lv_obj_set_hidden(s_sbRecDot, true);
+  s_sbGps = Ui::label(bar, "", &nav_18, Ui::TEXT, 0, 0);
+  s_sbGpsDot = Ui::box(bar, 0, 16, 12, 12, Ui::AMBER, 6);
 }
 
 // Firmware update in progress (Ota): full-screen system overlay above every screen.
@@ -311,70 +402,41 @@ void updateOtaOverlay() {
     // While flash is written the CPU cache is blocked and the display's refill interrupt with it: the
     // panel shows garbage. Ota shows this message for 1.5 s, then switches
     // the backlight off until the writes are over (Backlight::forceOff).
-    s_otaOverlay = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(s_otaOverlay);
-    lv_obj_set_size(s_otaOverlay, Display::UI_W, Display::UI_H);
-    lv_obj_set_style_bg_color(s_otaOverlay, lv_color_hex(0x10141C), 0);
-    lv_obj_set_style_bg_opa(s_otaOverlay, LV_OPA_COVER, 0);
+    s_otaOverlay = Ui::box(lv_layer_top(), 0, 0, Ui::W, Ui::H, Ui::BG, 0);
     lv_obj_set_clickable(s_otaOverlay, true);               // no touch input while installing
-    s_otaLabel = lv_label_create(s_otaOverlay);
-    lv_obj_set_style_text_font(s_otaLabel, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(s_otaLabel, lv_color_white(), 0);
-    lv_obj_set_style_text_align(s_otaLabel, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(s_otaLabel, Display::UI_W - 40);       // wraps
-    lv_obj_align(s_otaLabel, LV_ALIGN_CENTER, 0, -90);
+    s_otaLabel = Ui::centred(s_otaOverlay, "", &nav_28, Ui::TEXT, 30, 290, 420);
     s_otaBar = lv_bar_create(s_otaOverlay);
-    lv_obj_set_size(s_otaBar, Display::UI_W - 60, 24);
-    lv_obj_align(s_otaBar, LV_ALIGN_CENTER, 0, 20);
+    lv_obj_set_size(s_otaBar, 420, 16);
+    lv_obj_set_pos(s_otaBar, 30, 440);
+    lv_obj_set_style_bg_color(s_otaBar, lv_color_hex(Ui::RAISED), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_otaBar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_otaBar, lv_color_hex(Ui::LIME), LV_PART_INDICATOR);
   }
-  char t[96];
-  if (st == Ota::State::Done) snprintf(t, sizeof(t), LV_SYMBOL_OK "  Update installed - restarting");
-  else snprintf(t, sizeof(t), LV_SYMBOL_DOWNLOAD "  Installing update\nThe screen goes dark until NAV-1 restarts");
-  Apps::setText(s_otaLabel, t);
+  Apps::setText(s_otaLabel, st == Ota::State::Done ? "Updated. NAV-1 restarts now." : "Installing the update.\nThe screen goes dark until NAV-1 restarts.");
   lv_bar_set_value(s_otaBar, Ota::progress(), LV_ANIM_OFF);
 }
 
-// Short system message above every screen (navigation events), gone after TOAST_MS
-constexpr uint32_t TOAST_MS = 5000;
-lv_obj_t *s_toast = nullptr;
+// Short message above every screen, gone after TOAST_MS
+constexpr uint32_t TOAST_MS = 4000;
+lv_obj_t *s_toast = nullptr, *s_toastText = nullptr, *s_toastDot = nullptr;
 uint32_t s_toastMs = 0;
 
-void showToast(const char *text, uint32_t color) {
-  if (!s_toast) {
-    s_toast = lv_label_create(lv_layer_top());
-    lv_obj_set_style_text_font(s_toast, &nav_he_20, 0);
-    lv_obj_set_style_text_color(s_toast, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(s_toast, LV_OPA_90, 0);
-    lv_obj_set_style_radius(s_toast, 14, 0);
-    lv_obj_set_style_pad_hor(s_toast, 18, 0);
-    lv_obj_set_style_pad_ver(s_toast, 12, 0);
-    lv_obj_set_style_text_align(s_toast, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(s_toast, Display::UI_W - 40);
-    lv_label_set_long_mode(s_toast, LV_LABEL_LONG_DOT);
-    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, STATUS_H + 8);
-    lv_obj_set_clickable(s_toast, false);
-  }
-  lv_obj_set_style_bg_color(s_toast, lv_color_hex(color), 0);
-  UiText::setName(s_toast, text);
-  lv_obj_set_hidden(s_toast, false);
-  s_toastMs = millis();
-  Serial.printf("[UI] toast: %s\n", text);
-}
+bool mapOpen();
 
 void updateToast() {
   char t[96];
   const Navigator::Event ev = Navigator::takeEvent();
-  if (ev != Navigator::Event::None) {
+  if (ev != Navigator::Event::None && !mapOpen()) {         // the Map app shows these itself
     const Navigator::Status st = Navigator::status();
-    if (ev == Navigator::Event::Arrived) { snprintf(t, sizeof(t), LV_SYMBOL_OK "  Arrived: %s", st.name); showToast(t, 0x2E7D32); }
-    else if (ev == Navigator::Event::OffRoute) { snprintf(t, sizeof(t), LV_SYMBOL_WARNING "  Off the route (%.0f m)", st.offM); showToast(t, 0xC62828); }
-    else if (ev == Navigator::Event::BackOnRoute) showToast(LV_SYMBOL_OK "  Back on the route", 0x1565C0);
+    if (ev == Navigator::Event::Arrived) { snprintf(t, sizeof(t), "You made it: %s", st.name); Shell::toast(t, Ui::LIME); }
+    else if (ev == Navigator::Event::OffRoute) Shell::toast("You left the route", Ui::AMBER);
+    else if (ev == Navigator::Event::BackOnRoute) Shell::toast("Back on the route", Ui::LIME);
   }
   static bool tripBad = false;
   if (TripRecorder::writeProblem() != tripBad) {
     tripBad = !tripBad;
-    if (tripBad) showToast(LV_SYMBOL_WARNING "  Trip not saved: SD card error", 0xC62828);
-    else if (TripRecorder::recording()) showToast(LV_SYMBOL_OK "  Trip is being saved again", 0x2E7D32);
+    if (tripBad) Shell::toast("The trip is not being saved. Check the SD card.", Ui::RED);
+    else if (TripRecorder::recording()) Shell::toast("The trip is being saved again", Ui::LIME);
   }
   if (s_toast && !lv_obj_is_hidden(s_toast) && millis() - s_toastMs > TOAST_MS) lv_obj_set_hidden(s_toast, true);
 }
@@ -382,92 +444,68 @@ void updateToast() {
 void updateStatusBar() {
   updateOtaOverlay();
   updateToast();
-  static char lastTime[40], lastGps[40], lastIcons[40];
   char buf[40];
   const GpsData d = s_parser->snapshot(s_link->linkUp(GPS_LINK_TIMEOUT_MS));
 
   struct tm lt;
-  if (TimeService::local(lt)) snprintf(buf, sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
-  else snprintf(buf, sizeof(buf), "--:--");
-  if (Navigator::active()) {                                  // guidance: the distance next to the clock
-    const Navigator::Status st = Navigator::status();
-    char dist[16];
-    if (st.arrived) strcpy(dist, "here");
-    else Geo::formatDistance(st.distM, dist, sizeof(dist));
-    const size_t l = strlen(buf);
-    snprintf(buf + l, sizeof(buf) - l, "  " LV_SYMBOL_UP " %s", dist);
+  if (lv_screen_active() == s_home) strcpy(buf, "NAV-1");    // Home has the big clock
+  else if (TimeService::local(lt)) snprintf(buf, sizeof(buf), "%02d:%02d", lt.tm_hour, lt.tm_min);
+  else strcpy(buf, "--:--");
+  Apps::setText(s_sbTime, buf);
+
+  const bool rec = TripRecorder::recording();
+  if (rec) snprintf(buf, sizeof(buf), "REC %u:%02u", (unsigned)(TripRecorder::durationS() / 3600), (unsigned)(TripRecorder::durationS() / 60 % 60));
+  else buf[0] = 0;
+  Apps::setText(s_sbRec, buf);
+  lv_obj_set_hidden(s_sbRecDot, !rec);
+
+  const char *gps = !d.linkUp ? "No GPS" : d.fix ? "GPS" : "Searching";
+  if (strcmp(lv_label_get_text(s_sbGps), gps)) {
+    lv_label_set_text(s_sbGps, gps);
+    lv_obj_align(s_sbGps, LV_ALIGN_TOP_RIGHT, -20, 12);
+    lv_obj_align_to(s_sbGpsDot, s_sbGps, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+    lv_obj_set_style_bg_color(s_sbGpsDot, lv_color_hex(!d.linkUp ? Ui::RED : d.fix ? Ui::LIME : Ui::AMBER), 0);
   }
-  if (strcmp(buf, lastTime)) { strcpy(lastTime, buf); lv_label_set_text(s_sbTime, buf); }
-
-  if (!d.linkUp) snprintf(buf, sizeof(buf), LV_SYMBOL_GPS " no GPS");
-  else snprintf(buf, sizeof(buf), LV_SYMBOL_GPS " %s  %u/%u sat", d.fix ? "FIX" : "no fix",
-                (unsigned)d.satsUsed, (unsigned)d.satsInView());
-  if (strcmp(buf, lastGps)) { strcpy(lastGps, buf); lv_label_set_text(s_sbGps, buf); }
-
-  snprintf(buf, sizeof(buf), "%s%s  %s%s  %s", TripRecorder::recording() ? (TripRecorder::writeProblem() ? LV_SYMBOL_WARNING " REC  " : "REC  ") : "", BleService::advertising() || BleService::connectedCount() ? LV_SYMBOL_BLUETOOTH : "",
-           WifiService::hotspotOn() ? "AP " : "", WifiService::state() == WifiService::State::Connected ? LV_SYMBOL_WIFI : "",
-           s_sd.logging() ? LV_SYMBOL_SD_CARD : "");
-  if (strcmp(buf, lastIcons)) { strcpy(lastIcons, buf); lv_label_set_text(s_sbIcons, buf); }
+  if (lv_screen_active() == s_home) updateHome();
 }
 
-// ---- UI: placeholder app ------------------------------------------------------------------
-lv_color_t appBg(int index) { return lv_color_darken(lv_color_hex(app(index).color), LV_OPA_70); }
+// ---- UI: app host -------------------------------------------------------------------------
+const AppImpl *s_activeApp = nullptr;      // the open app
 
-const AppImpl *s_activeApp = nullptr;      // app with a real implementation that is open
+bool mapOpen() { return s_activeApp && !strcmp(s_activeApp->name, "Map"); }
+
+void closeApp() {
+  Ui::cancelLater();
+  Ui::closeAsk();
+  if (s_activeApp) { s_activeApp->destroy(); s_activeApp = nullptr; }
+}
 
 void goHome() {
   lv_obj_t *app = lv_screen_active();
   if (app == s_home) return;
   if (Diag::busy()) return;                 // a self-test is using the app screen
-  if (s_activeApp) { s_activeApp->destroy(); s_activeApp = nullptr; }
+  closeApp();
   // Instant. The app screen is deleted after this event has finished: goHome() runs inside
-  // the click handler of that screen's own Back button.
+  // the click handler of that screen's own Home button.
   s_navT0 = millis();
   s_navTarget = "Home";
   s_navScreen = s_home;
+  updateHome();
   lv_screen_load(s_home);
   lv_obj_delete_async(app);
-  if (s_openedApp >= 0 && s_pulseOn) Transitions::pulse(s_tileBtn[s_openedApp], lv_color_white(), 350);
+  if (s_openedApp >= 0 && s_pulseOn) Transitions::pulse(s_tileBtn[s_openedApp], lv_color_hex(Ui::LIME), 350);
 }
-
-void onBack(lv_event_t *) { goHome(); }
 
 void showAppScreen(void *user) {
   const int index = (int)(intptr_t)user;
-  const Apps::Entry &a = app(index);
   lv_obj_t *scr = lv_obj_create(nullptr);
-  lv_obj_set_style_bg_color(scr, appBg(index), 0);          // same colour as the zoom card
-
-  lv_obj_t *back = lv_button_create(scr);
-  lv_obj_set_pos(back, 16, STATUS_H + 12);
-  lv_obj_set_size(back, 150, 52);
-  lv_obj_add_event_cb(back, onBack, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t *bl = lv_label_create(back);
-  lv_label_set_text(bl, LV_SYMBOL_LEFT " Home");
-  lv_obj_center(bl);
-
-  lv_obj_t *title = lv_label_create(scr);
-  lv_label_set_text_fmt(title, "%s  %s", a.icon, a.name);
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
-  lv_obj_set_style_text_color(title, lv_color_white(), 0);
-  lv_obj_align(title, LV_ALIGN_TOP_LEFT, 186, STATUS_H + 22);
-
-  s_activeApp = a.impl;
-  if (s_activeApp) {
-    lv_obj_t *content = lv_obj_create(scr);
-    lv_obj_remove_style_all(content);
-    lv_obj_set_pos(content, 0, Display::UI_H - Apps::CONTENT_H);
-    lv_obj_set_size(content, Apps::CONTENT_W, Apps::CONTENT_H);
-    lv_obj_set_scrollable(content, false);
-    s_activeApp->create(content);
-    s_activeApp->update();
-  } else {
-    lv_obj_t *body = lv_label_create(scr);
-    lv_label_set_text(body, "Coming soon");
-    lv_obj_set_style_text_color(body, lv_color_hex(0xDDDDDD), 0);
-    lv_obj_center(body);
-  }
-
+  lv_obj_set_scrollable(scr, false);
+  lv_obj_set_style_bg_color(scr, lv_color_hex(Ui::BG), 0);  // same colour as the zoom card
+  if (!strcmp(app(index).name, "Map")) HomeMap::handOver();
+  s_activeApp = app(index).impl;
+  lv_obj_t *content = Ui::group(scr, 0, 0, Ui::W, Ui::H);
+  s_activeApp->create(content);
+  s_activeApp->update();
   lv_obj_add_event_cb(scr, countDraw, LV_EVENT_DRAW_MAIN_BEGIN, &s_drawApp);
   s_openedApp = index;
   s_navScreen = scr;
@@ -475,14 +513,15 @@ void showAppScreen(void *user) {
 }
 
 void openApp(int index) {
-  if (lv_screen_active() != s_home) return;
+  if (index < 0 || lv_screen_active() != s_home || Transitions::zoomRunning()) return;
+  Ui::closeAsk();
   s_navT0 = millis();
   s_navTarget = app(index).name;
   s_navScreen = nullptr;                                    // set when the app screen exists
-  if (index / 6 != s_page) showPage(index / 6);             // benchmark/console may open off-page apps
+  showPage(app(index).page);                                // benchmark/console may open off-page apps
   lv_area_t from;
   lv_obj_get_coords(s_tileBtn[index], &from);
-  Transitions::zoomOpen(s_home, from, appBg(index), 150, showAppScreen, (void *)(intptr_t)index);
+  Transitions::zoomOpen(s_home, from, lv_color_hex(Ui::BG), 150, showAppScreen, (void *)(intptr_t)index);
 }
 int s_switchTo = -1;
 
@@ -490,8 +529,9 @@ void doSwitch(void *) {
   const int index = s_switchTo;
   s_switchTo = -1;
   lv_obj_t *old = lv_screen_active();
-  if (index < 0 || old == s_home) return;
-  if (s_activeApp) { s_activeApp->destroy(); s_activeApp = nullptr; }
+  if (index < 0) return;
+  if (old == s_home) { openApp(index); return; }
+  closeApp();
   showAppScreen((void *)(intptr_t)index);
   lv_obj_delete_async(old);
 }
@@ -574,13 +614,15 @@ void handleLine(const char *cmd) {
     s_probe = true; s_probeT0 = millis(); s_probeFrame = 0; LvglPort::setStaleCheck(true);
     showPage(1 - s_page);
   } else if (strncmp(cmd, "map ", 4) == 0 && strncmp(cmd + 4, "trip ", 5) == 0) {       // map trip <base>: Trips > Show on map
+    if (lv_screen_active() != s_home) goHome();        // closing an app forgets what it shows: set it afterwards
     mapAppShowTrip(cmd + 9);
-    if (lv_screen_active() == s_home) openApp(Apps::indexOf("Map")); else Shell::switchApp("Map");
-  } else if (strncmp(cmd, "map place ", 10) == 0) {   // map place <lat> <lon>: Places > Show on map
+    openApp(Apps::indexOf("Map"));
+  } else if (strncmp(cmd, "map place ", 10) == 0) {   // map place <lat> <lon>: as if this point was held on the map
     double lat = 0, lon = 0;
     if (sscanf(cmd + 10, "%lf %lf", &lat, &lon) != 2) { Serial.println("[UI] usage: map place <lat> <lon>"); return; }
-    mapAppShowPlace(lat, lon);
-    if (lv_screen_active() == s_home) openApp(Apps::indexOf("Map")); else Shell::switchApp("Map");
+    if (lv_screen_active() != s_home) goHome();
+    mapAppShowPoint(lat, lon);
+    openApp(Apps::indexOf("Map"));
   } else if (strncmp(cmd, "sdnext ", 7) == 0) {     // sdnext <n>: the session number the next boot claims (tests)
     Preferences nvs;
     if (nvs.begin("sdlog", false)) { nvs.putUInt("next", (uint32_t)atoi(cmd + 7)); nvs.end(); }
@@ -618,21 +660,31 @@ void handleLine(const char *cmd) {
     char name[16] = "";
     int page = 0;
     sscanf(cmd + 5, "%15s %d", name, &page);
-    void (*setPage)(int) = !strcasecmp(name, "Settings") ? settingsAppSetPage : !strcasecmp(name, "Tools") ? toolsAppSetPage
-                         : !strcasecmp(name, "GPS") ? gpsAppSetPage : !strcasecmp(name, "Trips") ? tripsAppSetPage
-                         : !strcasecmp(name, "Places") ? placesAppOpen : nullptr;
+    void (*setPage)(int) = !strcasecmp(name, "Settings") ? settingsAppSetPage : !strcasecmp(name, "Saved") ? savedAppSetPage
+                         : !strcasecmp(name, "Compass") ? compassAppSetPage : !strcasecmp(name, "Connect") ? connectAppSetPage
+                         : !strcasecmp(name, "Map") ? mapAppShowPlace : nullptr;       // Map: saved place n
     const int i = Apps::indexOf(name);
     if (!setPage || i < 0) { Serial.printf("[UI] no paged app '%s'\n", name); return; }
-    setPage(page);
     if (lv_screen_active() != s_home) goHome();
+    setPage(page);
     openApp(i);
     Serial.printf("[UI] opened %s page %d\n", app(i).name, page);
-  } else if (strncmp(cmd, "files ", 6) == 0) {       // open the Files app in a folder
-    filesAppSetFolder(cmd + 6);
-    const int i = Apps::indexOf("Files");
-    if (i < 0) return;
+  } else if (strncmp(cmd, "tap ", 4) == 0) {         // tap <x> <y>: clicks what is there (tests)
+    lv_point_t p = {};
+    int x = 0, y = 0;
+    if (sscanf(cmd + 4, "%d %d", &x, &y) != 2) return;
+    p.x = x; p.y = y;
+    lv_obj_t *o = lv_indev_search_obj(lv_screen_active(), &p);
+    Serial.printf("[UI] tap %d %d: %s\n", x, y, o ? "object" : "nothing");
+    if (o) lv_obj_send_event(o, LV_EVENT_CLICKED, nullptr);
+  } else if (strncmp(cmd, "homepage ", 9) == 0) {    // homepage <0/1>
+    goHome();
+    showPage(atoi(cmd + 9));
+  } else if (strncmp(cmd, "files ", 6) == 0) {       // Settings > Storage > Files, in a folder
     if (lv_screen_active() != s_home) goHome();
-    openApp(i);
+    filesAppSetFolder(cmd + 6);
+    settingsAppSetPage(3);
+    openApp(Apps::indexOf("Settings"));
     Serial.printf("[UI] opened Files at %s\n", cmd + 6);
   } else if (strcmp(cmd, "home") == 0) {
     goHome();
@@ -785,7 +837,6 @@ void Shell::begin(GpsLink &link, GpsParser &parser, bool parserSelfTestOk) {
   heapCheck("radio");
   ph[5] = millis();
   Diag::begin(link, parser, s_sd, parserSelfTestOk, diagPump);
-  Diag::setStatusIconsLabel(s_sbIcons);   // self-test: the Wi-Fi icon must be on screen when connected
   GpsReplay::begin(s_sd, link, parser);
   TripRecorder::begin(s_sd);              // resumes a trip interrupted by a reset
   Places::begin(s_sd);                    // saved places (/data/places.json)
@@ -802,6 +853,38 @@ void Shell::begin(GpsLink &link, GpsParser &parser, bool parserSelfTestOk) {
                 WifiService::stateName(WifiService::state()),
                 WifiService::hasSavedNetwork() ? (" -> '" + WifiService::ssid() + "'").c_str() : "",
                 BleService::enabled() ? "advertising as" : "off", BleService::name().c_str());
+  updateStatusBar();
+  if (!sdMounted) showNoCard();
+  if (Navigator::resumedName().length()) askResume(Navigator::resumedName());
+}
+
+void Shell::home() { goHome(); }
+
+bool Shell::startTrip() {
+  if (TripRecorder::recording()) return true;
+  String err;
+  if (!TripRecorder::start(&err)) {
+    toast(err == "no SD card" ? "Put in the SD card to save your trip" : ("The trip did not start: " + err).c_str(), Ui::RED);
+    return false;
+  }
+  if (TripRecorder::waitingForFix()) toast("The route starts when the GPS finds you", Ui::AMBER);
+  return true;
+}
+
+void Shell::toast(const char *text, uint32_t color) {
+  if (!s_toast) {
+    s_toast = Ui::box(lv_layer_top(), 12, Ui::STATUS_H + 6, 456, 72, Ui::RAISED, 24);
+    lv_obj_set_style_border_width(s_toast, 2, 0);
+    lv_obj_set_style_border_color(s_toast, lv_color_hex(Ui::BORDER), 0);
+    s_toastDot = Ui::box(s_toast, 20, 26, 16, 16, color, 8);
+    s_toastText = Ui::wrapped(s_toast, "", &nav_20, Ui::TEXT, 52, 0, 380);
+  }
+  lv_obj_set_style_bg_color(s_toastDot, lv_color_hex(color), 0);
+  UiText::setName(s_toastText, text);
+  lv_obj_align(s_toastText, LV_ALIGN_LEFT_MID, 52, 0);
+  lv_obj_set_hidden(s_toast, false);
+  s_toastMs = millis();
+  Serial.printf("[UI] toast: %s\n", text);
 }
 
 void Shell::switchApp(const char *name) {
@@ -843,6 +926,12 @@ void Shell::update() {
   if (s_activeApp && s_activeApp->update && millis() - lastApp >= Apps::UPDATE_MS) {
     lastApp = millis();
     TIMED(s_activeApp->name, s_activeApp->update());
+  }
+  static uint32_t lastBg = 0;
+  if (millis() - lastBg >= 200) {
+    lastBg = millis();
+    TIMED("home map", HomeMap::update(lv_screen_active() == s_home && s_page == 0 && !s_noCard));
+    TIMED("trip pictures", TripUi::update());
   }
   updateServices();
   runBenchmark();

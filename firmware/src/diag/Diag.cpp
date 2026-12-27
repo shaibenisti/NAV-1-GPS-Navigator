@@ -39,7 +39,6 @@ Diag::Pump s_pump = nullptr;
 bool s_reports = false;
 bool s_busy = false;
 uint32_t s_bootMs = 0;
-lv_obj_t *s_statusIcons = nullptr;
 
 const char *resetReasonName(esp_reset_reason_t r) {
   switch (r) {
@@ -264,7 +263,6 @@ void Diag::begin(GpsLink &link, GpsParser &parser, SdLog &sd, bool parserSelfTes
 bool Diag::reportsOn() { return s_reports; }
 void Diag::setBootMs(uint32_t ms) { s_bootMs = ms; }
 bool Diag::busy() { return s_busy; }
-void Diag::setStatusIconsLabel(lv_obj_t *label) { s_statusIcons = label; }
 
 void Diag::print(Print &out, const char *section) {
   const bool all = !section || !*section || !strcmp(section, "all");
@@ -536,9 +534,6 @@ int Diag::selfTest(Print &o, const char *only) {
       } else if (WifiService::state() == WifiService::State::Connected) {
         check(o, t, "wifi", CHK_PASS, "connected to '%s', ip %s, rssi %d dBm", WifiService::ssid().c_str(),
               WifiService::ip().c_str(), WifiService::rssi());
-        pumpFor(600);                                    // status bar refreshes every 500 ms
-        const bool icon = s_statusIcons && strstr(lv_label_get_text(s_statusIcons), LV_SYMBOL_WIFI);
-        check(o, t, "wifi", icon ? CHK_PASS : CHK_FAIL, "status bar %s the Wi-Fi icon", icon ? "shows" : "does NOT show");
         const bool saved = Settings::wifiSsid() == WifiService::ssid() && Settings::wifiPass().length() > 0;
         check(o, t, "wifi", saved ? CHK_PASS : CHK_FAIL, "connected network %s in NVS (auto-reconnect after reboot)",
               saved ? "is saved" : "is NOT saved");
@@ -890,10 +885,13 @@ bool Diag::command(const char *line, Print &o) {
     const uint16_t *fb = LvglPort::shownFramebuffer();
     if (!fb) { o.println("[SHOT] no framebuffer"); return true; }
     const int n = 800 * 480;
-    uint8_t *rle = (uint8_t *)heap_caps_malloc(n * 4, MALLOC_CAP_SPIRAM);
+    size_t runs = n / 65535 + 64;          // + changes while it is being read (the screen may go on)
+    for (int i = 1; i < n; i++) runs += fb[i] != fb[i - 1];
+    const size_t cap = runs * 4;
+    uint8_t *rle = (uint8_t *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!rle) { o.println("[SHOT] no memory"); return true; }
     size_t len = 0;
-    for (int i = 0; i < n;) {
+    for (int i = 0; i < n && len + 4 <= cap;) {
       const uint16_t v = fb[i];
       int run = 1;
       while (i + run < n && run < 65535 && fb[i + run] == v) run++;

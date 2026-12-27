@@ -32,7 +32,7 @@ void *psAlloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_
 
 bool grow(MapTiles::Buf &b, size_t need) {
   if (b.cap >= need) return true;
-  size_t cap = need + need / 4 + 4096;
+  const size_t cap = &b == &s_raw ? need + need / 4 + 4096 : need;     // read buffer: reused; a tile keeps its own, exactly as big as it is
   uint8_t *p = (uint8_t *)psAlloc(cap);
   if (!p) { s_err = "out of memory"; return false; }
   if (b.p) heap_caps_free(b.p);
@@ -125,9 +125,10 @@ bool loadDir(uint64_t off, uint64_t len, Dir &d) {
   if (!readAt(off, s_raw.p, len)) return false;
   s_stats.dirReads++;
   if (s_intComp == 2) {
-    static MapTiles::Buf dec;
-    if (!gunzip(s_raw.p, len, dec)) return false;
-    return parseDir(dec.p, dec.len, d);
+    MapTiles::Buf dec;
+    const bool ok = gunzip(s_raw.p, len, dec) && parseDir(dec.p, dec.len, d);
+    MapTiles::release(dec);
+    return ok;
   }
   return parseDir(s_raw.p, len, d);
 }

@@ -533,6 +533,7 @@ float TripRecorder::maxKmh() { return s_maxKmh; }
 float TripRecorder::currentKmh() { return s_curKmh; }
 uint32_t TripRecorder::points() { return s_points; }
 String TripRecorder::name() { return s_name; }
+String TripRecorder::base() { return s_base; }
 
 int TripRecorder::count() { return s_count; }
 bool TripRecorder::loading() { return s_sd && s_sd->mounted() && !s_loaded; }

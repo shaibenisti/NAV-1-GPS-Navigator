@@ -36,6 +36,5 @@ namespace Diag {
   void setBootMs(uint32_t ms);                    // start-up time, reported as boot_ms
   bool command(const char *line, Print &out);     // false = not a Diag command
   bool reportsOn();                               // periodic serial reports ("report on|off")
-  void setStatusIconsLabel(lv_obj_t *label);    // status-bar icons (checked by the wifi self-test)
   bool busy();                                    // a self-test is running (the UI must not delete screens)
 }

@@ -89,8 +89,6 @@
                                         //    PARTIAL portrait strips; the flush rotates them into the panel's own 800 x 480 framebuffers
 #define LCD_OWN_FLIP        1           // page flip by retargeting fb0's DMA descriptors (esp_lcd's fb1 switch is broken, 2026-09-29); 0 = esp_lcd
 #define LVGL_PARTIAL_LINES  16          // partial buffer height in rows (480 x 16 x 2 B = 15 KB internal RAM)
-#define HOME_BG_GRADIENT    1           // home background: vertical gradient (1) or solid (0) (M1 cost probe)
-#define HOME_TILE_STYLE     2           // home tiles: 0 flat square, 1 rounded, 2 rounded + gradient (M1 cost probe)
 
 // ---- GPS session log ---------------------------------------------------------
 #define GPS_LOG_MS          1000        // one CSV row per second in the session file
