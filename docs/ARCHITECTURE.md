@@ -28,6 +28,7 @@ NAV-1 is a small operating system for one device: a shell that hosts apps, a set
 |---|---|
 | `GpsLink`, `GpsParser`, `Location` | UART → NMEA sentences with checksum and link statistics → `GpsData`; `Location::snapshot()` applies the fix rule and is what every app reads |
 | `GpsConfig` | Configures the GPS module over UBX at every start (GPS + Galileo, NMEA 4.1), verified and reverted on failure |
+| `GpsAssist` | A faster first fix: saves the module's satellite database to the card and sends it back after power-up, with the last position and the time |
 | `TripRecorder` | Samples a trip once per second (a point when moved ≥ 3 m or every 10 s), writes GPX / CSV / JSON summary, survives a reset; the trip list is read once in the background and kept in PSRAM |
 | `Places` | Up to 50 saved points in PSRAM, mirrored to `/data/places.json` (written in the background ~1 s after a change; a hand-edited file is read at start-up) |
 | `Navigator` | Guidance to a point (straight line) or along a recorded trip (nearest point on the route, a look-ahead point 40 m further for the arrow, off-route at 45 m with hysteresis, arrival at 25 m); ETA from the smoothed speed; events for the shell's toasts; resumed after a reset (NVS) |
@@ -94,6 +95,7 @@ LVGL's own bidirectional text support is off (it would cost every label). Labels
 /maps/<country>.pmtiles       street map (and optional satellite archive for the phone page)
 /www/map/                     the offline map page served to phones
 /assets/icons, /assets/wallpapers   optional LVGL images (tools/scripts/imgconv.ps1)
+/system/gps-orbits.bin        satellite orbits and last position for the next start
 /system/settings.json         editable settings; /system/replay/ for GPS replay files
 ```
 

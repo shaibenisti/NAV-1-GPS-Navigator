@@ -32,7 +32,7 @@ or the browser flasher (Chrome / Edge) on the project's GitHub Pages site, or `p
 ```powershell
 .\idf-build.ps1                      # compile → idf\build\NAV1.bin
 .\idf-build.ps1 -Upload              # compile + flash (COM3; -Port COM5 to change)
-.\idf-build.ps1 -Upload -OutDir archive\v0.9.0   # also keep the binaries and sdkconfig
+.\idf-build.ps1 -Upload -OutDir archive\v0.9.1   # also keep the binaries and sdkconfig
 .\idf-build.ps1 -Menuconfig          # browse system settings (copy changes into idf\sdkconfig.defaults)
 ```
 
@@ -50,7 +50,7 @@ The device has a serial console (115200 baud on the board's USB port):
 .\tools\scripts\nav.ps1 "open Map" "map zoom 2"  # UI hooks: open <app>, page <App> <n>, home, swipe
 ```
 
-Useful commands: `diag [sys|mem|gps|time|wifi|ble|touch|display|sd]`, `selftest`, `gps profile|ubx|replay <file> [speed]|live`, `trip start|stop|list`, `place list|add|rename|rm|go`, `nav [status]|goto|follow <trip> [back]|reverse|stop`, `wifi on|off|scan|connect`, `ble on|off`, `sd ls|cat|df|rm|put`, `backlight`, `map`, `refills` (screen refill timing). Opening the COM port resets the board (CH340 DTR/RTS); the firmware is written for that.
+Useful commands: `diag [sys|mem|gps|time|wifi|ble|touch|display|sd]`, `selftest`, `gps profile|ubx|aid|replay <file> [speed]|live`, `trip start|stop|list`, `place list|add|rename|rm|go`, `nav [status]|goto|follow <trip> [back]|reverse|stop`, `wifi on|off|scan|connect`, `ble on|off`, `sd ls|cat|df|rm|put`, `backlight`, `map`, `refills` (screen refill timing). Opening the COM port resets the board (CH340 DTR/RTS); the firmware is written for that.
 
 ## One-command validation
 
@@ -101,4 +101,4 @@ python tools\scripts\cardcheck.py G:           # non-destructive capacity check 
 | Device restarts when you open the console | Normal for the CH340 bridge. |
 | "No map on the card" | `/maps/israel.pmtiles` is missing, or the card was not read — check **Files** and `nav.ps1 map`. |
 | Bluetooth will not start while Wi-Fi and the hotspot are on | It needs 80 KB of free internal RAM; turn the hotspot off first (`diag mem` shows what is free). |
-| First fix takes minutes | Normal after power-up (no backup battery in the GPS module); stand in the open. |
+| First fix takes minutes | Normal the first time, without a card, or after days without use (no backup battery in the GPS module); stand in the open. `gps aid` shows whether the saved orbits were sent and accepted. |

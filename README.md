@@ -36,7 +36,7 @@ the enclosure — is in this repository.
 
 All screens: **[docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)**.
 
-**Status:** version 0.9.0 — a new interface built around the map: five apps instead of twelve, two Home pages, and one look on every screen. Ideas that fit the hardware and are not built yet: recording that starts by itself, a map of everywhere you have been, speed and signal alerts, a satellite layer on the device's own map.
+**Status:** version 0.9.1 — a faster GPS fix after switching on: NAV-1 keeps the satellite orbits on the SD card and gives them back to the GPS module. The interface is built around the map: five apps, two Home pages, and one look on every screen. Ideas that fit the hardware and are not built yet: recording that starts by itself, a map of everywhere you have been, speed and signal alerts, a satellite layer on the device's own map.
 
 ## Install it (no build tools needed)
 
@@ -47,7 +47,7 @@ Ready-made firmware is in [`docs/firmware`](docs/firmware). Connect the board wi
 | **In the browser** (Chrome / Edge) | Open the **web flasher**: <https://shaibenisti.github.io/NAV-1-GPS-Navigator/> and press *Install*. |
 | **PowerShell** (Windows) | `.\flash.ps1` — finds the board, installs `esptool` if needed, flashes in about 30 seconds. |
 | **Terminal** (macOS / Linux) | `./flash.sh` |
-| **Any tool** | Write [`docs/firmware/NAV1-v0.9.0-full.bin`](docs/firmware/NAV1-v0.9.0-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
+| **Any tool** | Write [`docs/firmware/NAV1-v0.9.1-full.bin`](docs/firmware/NAV1-v0.9.1-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
 
 Then insert a **FAT32 microSD card** and, if you want the street map, put it on the card:
 
@@ -55,7 +55,7 @@ Then insert a **FAT32 microSD card** and, if you want the street map, put it on 
 .\tools\scripts\maps.ps1 -Card G:        # downloads a map of your region and copies it (see docs/USER_GUIDE.md)
 ```
 
-Go outside, wait for the first GPS fix (a few minutes after power-up), and press **Start trip**.
+Go outside, wait for the first GPS fix (a few minutes the first time, usually much faster when it was used recently), and press **Start trip**.
 To build from source instead, see [docs/BUILD.md](docs/BUILD.md).
 
 ## Hardware

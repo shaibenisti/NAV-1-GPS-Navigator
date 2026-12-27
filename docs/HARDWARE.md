@@ -42,7 +42,7 @@ Check the pin order printed on your board before plugging the cable in; the modu
 | USB | USB-C → CH340 serial bridge on UART0 (flashing and console, 115200 baud) |
 | Radio | Wi-Fi 2.4 GHz (station + access point) and Bluetooth LE, on-chip |
 
-The GPS module is wired to connector **P4** (3V3, GND, IO17, IO18) with the 4-pin cable. The board has no battery; NAV-1 is meant to run from USB power (a power bank works). The GPS module has no backup battery, so every power-up is a cold start (usually 2–4 minutes in the open).
+The GPS module is wired to connector **P4** (3V3, GND, IO17, IO18) with the 4-pin cable. The board has no battery; NAV-1 is meant to run from USB power (a power bank works). The GPS module has no backup battery, so it forgets everything at power-off; NAV-1 saves its orbits on the SD card and sends them back at power-up.
 
 ## GPIO map
 
@@ -99,7 +99,8 @@ The controller is read with a small own driver (no configuration write). A 256-b
 | Output | NMEA 4.1: RMC, GGA, GSA, GSV (GLL and VTG switched off), 1 Hz, ≈ 500 B/s |
 | Configuration | NAV-1 sends a UBX configuration at every start and whenever the module restarts: GPS + Galileo + QZSS enabled, GLONASS and SBAS off. It is verified message by message and reverted to factory defaults if anything fails. Console: `gps profile`, `gps profile factory`. |
 | Fix rule | RMC status `A` and a position younger than 2 s |
-| Time to first fix | ≈ 2–4 min cold in the open; handheld fixes hold with HDOP 1.1–3 and 5–9 satellites |
+| Start data | The module's database (UBX-MGA-DBD, ≈ 2 KB) is saved to the card 15 s after a fix and regularly after that, and sent back at power-up in ≈ 2 s with the last position and, if known, the time. AssistNow Autonomous is on, so the module can extend the orbits by up to about 3 days. Console: `gps aid`, `gps aid save`; `gps aid cold` / `gps aid aided` time a fix without / with the saved data. |
+| Time to first fix | ≈ 2–4 min cold in the open, longer in weak reception; 19 s measured in good reception with orbits saved a minute before; handheld fixes hold with HDOP 1.1–3 and 5–9 satellites |
 
 Raw sentences of every session are logged to the SD card, so a drive can be replayed later (`gps replay`).
 

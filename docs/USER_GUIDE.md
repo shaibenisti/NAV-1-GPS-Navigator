@@ -4,7 +4,7 @@
 
 1. Format a microSD card as **FAT32** and insert it (the slot is on the right side of the case). NAV-1 works without a card, but then it cannot record trips or show the map.
 2. Plug in USB-C power (a power bank is fine). The device is ready in about half a second.
-3. Take it outside. The GPS module has no backup battery, so after every power-up it needs a few minutes with a clear view of the sky for its first fix. The status bar shows an amber dot and *Searching* until then, and a green dot and *GPS* afterwards.
+3. Take it outside. The very first fix takes a few minutes with a clear view of the sky. After that NAV-1 keeps the satellite orbits on the SD card, so the next start is usually much faster. The status bar shows an amber dot and *Searching* until then, and a green dot and *GPS* afterwards.
 
 The screen is used in portrait. Swipe left / right on Home for its second page; the round button at the top left of a screen goes back.
 
@@ -82,6 +82,6 @@ From a PC with the device on the same network: `.\tools\scripts\ota.ps1`. It bui
 
 ## Good to know
 
-- First fix after power-up: a few minutes. Fixes inside buildings and cars are weak; a window seat or the dashboard works better than a bag.
+- First fix after power-up: well under a minute in good reception when NAV-1 had a fix not long before; a few minutes the first time, without an SD card, or after days without use. For the best next start, leave it on for a few minutes after a fix. With Wi-Fi connected at power-up it also gets the time at once, which helps the GPS. The orbits and the last position are in `/system/gps-orbits.bin`; deleting the file is safe. Fixes inside buildings and cars are weak; a window seat or the dashboard works better than a bag.
 - The screen can dim after a set time (Settings → Dim when not touched); the touch that wakes it is not passed to the app.
 - Use a genuine SD card. Fake "high capacity" cards lose data silently — see [HARDWARE.md](HARDWARE.md).
