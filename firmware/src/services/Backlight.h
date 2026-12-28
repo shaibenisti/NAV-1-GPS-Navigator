@@ -18,6 +18,7 @@ namespace Backlight {
 
   void setBrightness(int pct, bool save = true);   // 10..100; save = persist (false while a slider moves)
   int brightness();
+  bool setFrequency(uint32_t hz);        // PWM frequency until the next start (tests)
   void forceOff(bool off);               // backlight fully off regardless of level/dimming (firmware update)
   void setDimAfter(uint32_t seconds);    // 0 = never, persisted
   uint32_t dimAfter();

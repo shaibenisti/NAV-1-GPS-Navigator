@@ -622,7 +622,7 @@ bool Diag::command(const char *line, Print &o) {
     o.println("[HELP] selftest [system,memory,gps,time,touch,display,sd,wifi,ble]   (no argument = all)");
     o.println("[HELP] wifi scan | wifi list | wifi connect \"ssid\" [pass] | wifi forget | wifi on|off | wifi hotspot on|off");
     o.println("[HELP] ble on|off   |  UI: open <app>  page <App> <n>  files <folder>  home  |  probes: flash  swipe  bench  races  pulse 0|1");
-    o.println("[HELP] backlight [10..100] | backlight dim <seconds, 0 = never> | backlight wake");
+    o.println("[HELP] backlight [10..100] | backlight dim <seconds, 0 = never> | backlight wake | backlight hz <PWM frequency>");
     o.println("[HELP] trip start|stop|status|list   gps replay <file.NMEA> [speed] | gps live (replay a recorded session) | gps profile [factory|galileo] | gps aid [save|cold|aided] | gps ubxtest | gps ubx");
     o.println("[HELP] sd ls [dir] | sd cat <path> | sd dir [dir] | sd df | sd rm <path> | sd put <path> <size> (sdput.ps1)");
     o.println("[HELP] ota arm|disarm|status|reject   (firmware update over Wi-Fi: tools/scripts/ota.ps1)");
@@ -921,6 +921,7 @@ bool Diag::command(const char *line, Print &o) {
     const String a = nextArg(p);
     if (a == "dim") Backlight::setDimAfter(nextArg(p).toInt());
     else if (a == "wake") Backlight::wake();
+    else if (a == "hz") { const long hz = nextArg(p).toInt(); o.printf("[BL] PWM %ld Hz: %s\n", hz, Backlight::setFrequency(hz) ? "ok" : "refused"); }
     else if (a.length()) Backlight::setBrightness(a.toInt());
     o.printf("[BL] brightness %d %%, dim after %u s (0 = never), %s\n", Backlight::brightness(), (unsigned)Backlight::dimAfter(),
              Backlight::dimmed() ? "DIMMED" : "on");

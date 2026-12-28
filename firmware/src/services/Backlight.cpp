@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr uint32_t PWM_HZ = 5000;        // well above visible flicker, below the LED driver's limits
+constexpr uint32_t PWM_HZ = 25000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int MIN_PCT = 10, DIM_PCT = 15;
 
@@ -46,6 +46,12 @@ void Backlight::setBrightness(int pct, bool save) {
   s_pct = constrain(pct, MIN_PCT, 100);
   if (save) Settings::setBrightness(s_pct);
   if (!s_dimmed) apply(s_pct);
+}
+
+bool Backlight::setFrequency(uint32_t hz) {
+  if (!s_pwm || hz < 100 || hz > 100000 || !ledcChangeFrequency(LCD_BL_PIN, hz, PWM_BITS)) return false;
+  apply(s_dimmed ? min(DIM_PCT, s_pct) : s_pct);
+  return true;
 }
 
 int Backlight::brightness() { return s_pct; }

@@ -50,7 +50,7 @@ The GPS module is wired to connector **P4** (3V3, GND, IO17, IO18) with the 4-pi
 |---|---|
 | 0 | BOOT button (boot strap) |
 | 1, 3, 8, 9, 46 | LCD blue B4, B1, B0, B3, B2 |
-| 2 | LCD backlight (active high, PWM 5 kHz) |
+| 2 | LCD backlight (active high, PWM 25 kHz) |
 | 4, 5, 6, 7, 15, 16 | LCD green G5, G0, G1, G2, G3, G4 |
 | 10, 11, 12, 13 | SD card CS, MOSI, SCK, MISO |
 | 14, 21, 45, 47, 48 | LCD red R4, R3, R0, R2, R1 |

@@ -37,7 +37,7 @@ the enclosure — is in this repository.
 
 All screens: **[docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)**.
 
-**Status:** version 0.10.0 — an outdoor map: marked trails, contour lines, hill shading and springs, from a second file on the SD card. The interface is built around the map: five apps, two Home pages, and one look on every screen. Ideas that fit the hardware and are not built yet: recording that starts by itself, a map of everywhere you have been, speed and signal alerts, a satellite layer on the device's own map.
+**Status:** version 0.10.1 — an outdoor map: marked trails, contour lines, hill shading and springs, from a second file on the SD card. The interface is built around the map: five apps, two Home pages, and one look on every screen. Ideas that fit the hardware and are not built yet: recording that starts by itself, a map of everywhere you have been, speed and signal alerts, a satellite layer on the device's own map.
 
 ## Install it (no build tools needed)
 
@@ -48,7 +48,7 @@ Ready-made firmware is in [`docs/firmware`](docs/firmware). Connect the board wi
 | **In the browser** (Chrome / Edge) | Open the **web flasher**: <https://shaibenisti.github.io/NAV-1-GPS-Navigator/> and press *Install*. |
 | **PowerShell** (Windows) | `.\flash.ps1` — finds the board, installs `esptool` if needed, flashes in about 30 seconds. |
 | **Terminal** (macOS / Linux) | `./flash.sh` |
-| **Any tool** | Write [`docs/firmware/NAV1-v0.10.0-full.bin`](docs/firmware/NAV1-v0.10.0-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
+| **Any tool** | Write [`docs/firmware/NAV1-v0.10.1-full.bin`](docs/firmware/NAV1-v0.10.1-full.bin) to flash offset `0x0` (ESP32-S3, 16 MB, DIO, 80 MHz). |
 
 Then insert a **FAT32 microSD card** and, if you want the street map, put it on the card:
 
