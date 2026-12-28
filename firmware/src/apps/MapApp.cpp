@@ -68,6 +68,7 @@ double s_pickLat = 0, s_pickLon = 0;     // point held on the map
 bool s_pick = false;
 bool s_offSeen = false;                  // "Continue" on the off-route message: not again until back on the route
 lv_image_dsc_t s_dsc;
+bool s_outdoorSaid = false;              // the missing file was reported
 MapRender::Req s_shown;                  // what the displayed picture was rendered for
 bool s_haveShown = false, s_started = false;
 float s_zoom = ZOOM_START;
@@ -337,6 +338,19 @@ void onNeedle(lv_event_t *) {                                  // north up <-> t
   requestRender();
 }
 
+void setOutdoor(bool on) {
+  Settings::setMapOutdoor(on);
+  MapRender::setOutdoor(on);
+  s_outdoorSaid = false;
+  refreshView();                                                // the button's colour
+  requestRender();
+}
+
+void onOutdoor(lv_event_t *) {                                  // streets <-> trails and contour lines
+  setOutdoor(!Settings::mapOutdoor());
+  Shell::toast(Settings::mapOutdoor() ? "Trails and heights" : "Street map", Ui::LIME);
+}
+
 void savePlace(const char *text) {
   if (!text) return;
   String name = text;
@@ -417,6 +431,7 @@ bool noFix() { return !s_fix && millis() - s_fixMs > NO_FIX_CARD_MS; }
 void buildTools(lv_obj_t *o, int top) {                        // round buttons over the map
   lv_obj_t *n = Ui::roundButton(o, 400, top, nullptr, onNeedle);
   s_ui.needle = Ui::needle(n, 6, 6, 48);
+  Ui::roundButton(o, 400, top + 76, IC_PEAK, onOutdoor, nullptr, Settings::mapOutdoor() ? Ui::LIME : Ui::TEXT);
   Ui::roundButton(o, 400, 364, IC_PLUS, onZoom, (void *)1);
   Ui::roundButton(o, 400, 440, IC_MINUS, onZoom, nullptr);
   s_ui.recenter = Ui::roundButton(o, 16, 440, IC_SPOT, onRecenter);
@@ -586,7 +601,7 @@ void buildView() {
     case V_TRIP: buildTrip(o, false); break;
     default: break;
   }
-  const lv_opa_t dim = card && v == V_IDLE ? 115 : LV_OPA_COVER;   // no position yet: the map steps back
+  const lv_opa_t dim = card && v == V_IDLE && !Settings::mapOutdoor() ? 115 : LV_OPA_COVER;   // no position yet: the street map steps back; the outdoor map is also for planning at home
   if (lv_obj_get_style_image_opa(s_ui.img, LV_PART_MAIN) != dim) lv_obj_set_style_image_opa(s_ui.img, dim, 0);
   Backlight::keepAwake(s_viewRec || Navigator::active());       // read at a glance on the way
   updateParts();
@@ -801,6 +816,7 @@ void create(lv_obj_t *content) {
   s_follow = true;
   s_haveView = Settings::lastPos(s_vLat, s_vLon);
   if (s_havePos) { s_vLat = s_lat; s_vLon = s_lon; s_haveView = true; }
+  MapRender::setOutdoor(Settings::mapOutdoor());
   s_started = MapRender::begin(MAP_FILE);
   if (!s_started) lv_label_set_text(s_ui.status, "Not enough memory for the map");
   Places::Place p;
@@ -880,6 +896,7 @@ void update() {
     if (s_haveShown) requestRender();
   }
 
+  if (MapRender::outdoorError() && !s_outdoorSaid) { s_outdoorSaid = true; Shell::toast("No outdoor map on the SD card", Ui::AMBER); }
   const MapRender::Status st = MapRender::status();
   // when to render again (not behind a page that covers the map)
   if (s_haveView && st.mapOk && !st.busy && !s_dragging && s_page != P_SPEED && s_page != P_ARROW && millis() - s_lastReqMs > 600) {
@@ -938,6 +955,7 @@ void mapAppCommand(const char *arg) {
   if (!s_started) return;
   if (!strcmp(arg, "up")) { s_headingUp = true; s_follow = true; }
   else if (!strcmp(arg, "north")) s_headingUp = false;
+  else if (!strcmp(arg, "outdoor on") || !strcmp(arg, "outdoor off")) { setOutdoor(arg[9] == 'n'); return; }
   else if (!strcmp(arg, "speed")) { s_page = P_SPEED; refreshView(); return; }
   else if (!strcmp(arg, "arrow")) { s_page = P_ARROW; refreshView(); return; }
   else if (!strcmp(arg, "map")) { goLive(); return; }

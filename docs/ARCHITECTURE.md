@@ -78,6 +78,8 @@ Wi-Fi takes ~60 KB when it connects (driver, the web server task); switched off 
 
 Typical cost with labels (`map` on the console prints the split: clear, tiles, draw, labels): a pan or zoom step at 15–17.5 from the cache ≈ 0.6–0.9 s, a new area at zoom 16 (4–6 tiles from the card, ≈ 135 ms each) ≈ 1.2–2 s, zoom 13–14 (8–12 tiles) ≈ 3–5 s; ≈ 2 MB of PSRAM for the pictures and work arrays plus up to 2 MB of tile cache while the Map app is open, nothing when it is closed. (0.7.2 and earlier read every tile again for every picture: ≈ 2.5 s per pan.) A readable Python prototype of the same algorithm is in `tools/scripts/mvtlib.py` and `maprender.py`.
 
+**Outdoor map.** `/maps/outdoor.pmtiles` (`tools/scripts/outdoor.py`) is a second archive that `MapTiles` looks into first; a tile it does not have comes from the street map. Its tiles are the street map tiles with more in them: the vector layers `contours`, `trails` and `spots`, and a grid of hill shading as an extra protobuf field (33 × 33 bytes at zoom 15, about one per 30 m height sample). `MapRender` draws the shading over the ground colours and buildings (bilinear, with an ordered 4 × 4 dither, because RGB565 has few dark steps), then streams, contour lines as thin anti-aliased lines, roads, trails (dark edge, white, the colour), points with names, and the heights along the index lines in the room that is left. Everything heavy — smoothing, contours, light — is computed on the PC. Switching between the maps empties the tile cache. Measured: 0.4–0.5 s more for a full picture in open country, about the same as the street map in a dense city.
+
 **Navigation overlays.** The route being followed (`setRoute`, blue) is drawn under the recording trip (`setTrack`, green). Saved places and the destination are drop-shaped pins (`setPins`), the name above it with the same fonts and halo as the map labels; they are placed before the street names, so names keep off them. The Map app adds, as LVGL objects, the line from the position to a "go to" destination and the navigation chip.
 
 The Map app keeps the view following the GPS position; in a car the picture is centred a little ahead of the position so it lasts longer before it is rendered again. Heading-up mode renders the picture rotated; dragging the map frees the view.
@@ -93,6 +95,7 @@ LVGL's own bidirectional text support is off (it would cost every label). Labels
 /data/trips/<year>/<name>.gpx|.csv|.json   recorded trips
 /data/places.json             saved places
 /maps/<country>.pmtiles       street map (and optional satellite archive for the phone page)
+/maps/outdoor.pmtiles         outdoor map: trails, contour lines, hill shading (optional)
 /www/map/                     the offline map page served to phones
 /assets/icons, /assets/wallpapers   optional LVGL images (tools/scripts/imgconv.ps1)
 /system/gps-orbits.bin        satellite orbits and last position for the next start

@@ -184,6 +184,8 @@ bool Settings::lastPos(double &lat, double &lon) {
   return true;
 }
 void Settings::setLastPos(double lat, double lon) { s_prefs.putDouble("pos_lat", lat); s_prefs.putDouble("pos_lon", lon); }
+bool Settings::mapOutdoor() { return s_prefs.getBool("map_out", false); }
+void Settings::setMapOutdoor(bool on) { s_prefs.putBool("map_out", on); }
 String Settings::navState() { return s_prefs.getString("nav", ""); }
 void Settings::setNavState(const String &s) {
   if (s.length()) s_prefs.putString("nav", s);

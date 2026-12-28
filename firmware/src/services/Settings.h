@@ -51,6 +51,9 @@ namespace Settings {
   bool lastPos(double &lat, double &lon);   // last GPS position seen by the Map app (default view without a fix)
   void setLastPos(double lat, double lon);
 
+  bool mapOutdoor();                   // the map shows trails and contour lines, default false
+  void setMapOutdoor(bool on);
+
   bool nvsRoundTrip();                 // self-test: write, read back and erase a scratch key
 
   int brightness();                    // display 10..100 %, default 100

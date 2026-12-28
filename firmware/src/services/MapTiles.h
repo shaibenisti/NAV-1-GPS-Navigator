@@ -17,6 +17,8 @@ namespace MapTiles {
 
   bool open(const char *path);       // false: no card / no file / not a PMTiles v3 MVT/gzip file
   void close();
+  // A second file whose tiles replace those of the first where it has any (the outdoor map of an area). nullptr = none.
+  bool openOverlay(const char *path);
   bool isOpen();
   // Decompressed MVT of tile z/x/y into `out` (len = 0: tile not in the file). false = read/decode error.
   bool get(int z, int x, int y, Buf &out);

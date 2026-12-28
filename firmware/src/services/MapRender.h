@@ -32,8 +32,13 @@ namespace MapRender {
   bool poll(const uint16_t **frame, Req *rendered);   // true once per finished frame (image valid until the next poll; a new frame starts only after it was taken)
 
   struct Status { bool busy; bool mapOk; const char *error; uint32_t lastMs, lastTiles, frames, stackFree, labelMs, labels, tilesMs, clearMs, sleeps,
-                 cacheKB, cacheHits, cacheMisses, lastMisses; };
+                 cacheKB, cacheHits, cacheMisses, lastMisses, reliefMs, contourMs, trailMs; };
   Status status();
+  // The outdoor map: /maps/outdoor.pmtiles (tools/scripts/outdoor.py) on top of the street map - hill shading, contour lines,
+  // marked trails, springs, view points. Where that file has nothing, the street map is drawn. Kept between begin() / end().
+  void setOutdoor(bool on);            // takes effect with the next request()
+  bool outdoorError();                 // wanted, but the file is missing or not usable
+
   void setYield(bool on);              // test: wait while a screen strip is refilled
   void tune(int slicePx, int featN);             // measurements: sleep every slicePx pixels / featN features (-1 = keep)
 

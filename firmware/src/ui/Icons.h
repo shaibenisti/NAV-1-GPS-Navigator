@@ -25,5 +25,6 @@
 #define IC_MINUS   "\xEE\x80\x94"
 #define IC_EDIT    "\xEE\x80\x95"
 #define IC_MAP     "\xEE\x80\x96"
-#define IC_SPOT    "\xEE\x80\x97"
-#define IC_HOTSPOT "\xEE\x80\x98"
+#define IC_PEAK    "\xEE\x80\x97"
+#define IC_SPOT    "\xEE\x80\x98"
+#define IC_HOTSPOT "\xEE\x80\x99"

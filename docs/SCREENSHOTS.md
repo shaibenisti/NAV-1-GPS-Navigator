@@ -22,6 +22,14 @@ The map opens where you are. One tap records a trip.
 |:--:|:--:|
 | <img src="screenshots/map/heading-up.png" width="240"> | <img src="screenshots/map/finished.png" width="240"> |
 
+## Map: outdoors
+
+The mountain button: trails, contour lines, hill shading, springs and view points. (Makhtesh Ramon and Ein Gedi, picked by hand on the map.)
+
+| The rim of the crater | Above the Dead Sea |
+|:--:|:--:|
+| <img src="screenshots/map/outdoor.png" width="240"> | <img src="screenshots/map/outdoor-2.png" width="240"> |
+
 ## Map: finding your way
 
 Hold a point on the map, or pick a saved place.

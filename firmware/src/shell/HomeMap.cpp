@@ -6,6 +6,7 @@
 #include "../services/Geo.h"
 #include "../services/Location.h"
 #include "../services/MapRender.h"
+#include "../services/Settings.h"
 #include "../services/Storage.h"
 #include "../apps/App.h"
 #include "../ui/NavUi.h"
@@ -108,6 +109,7 @@ void HomeMap::update(bool visible) {
   const bool due = !s_have ? millis() > FIRST_MS + s_t0 : millis() - s_t0 > AGAIN_MS && Geo::distanceM(lat, lon, s_shown.lat, s_shown.lon) > MOVED_M;
   if (!due) return;
   s_t0 = millis();
+  MapRender::setOutdoor(Settings::mapOutdoor());
   if (!MapRender::begin("/maps/israel.pmtiles")) { s_failed = true; return; }
   s_running = true;
   MapRender::Req r;

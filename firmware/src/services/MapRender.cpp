@@ -56,7 +56,9 @@ struct Tile {
   MapTiles::Buf buf;
   int tx = 0, ty = 0;
   uint32_t extent = 4096;
-  LayerIdx earth, landuse, landcover, water, buildings, roads, places;
+  LayerIdx earth, landuse, landcover, water, buildings, roads, places, contours, trails, spots;   // the last three: outdoor map only
+  uint32_t relief = 0;                      // hill shading: offset of reliefN x reliefN bytes in buf, 128 = flat (0 = none)
+  int reliefN = 0;
 };
 struct Edge { float y0, y1, x, k; };
 
@@ -135,6 +137,19 @@ bool skipField(const uint8_t *b, size_t &i, size_t end, int wire) {
   return false;
 }
 
+// ---- outdoor map -----------------------------------------------------------------------------------
+constexpr const char *OUTDOOR_FILE = "/maps/outdoor.pmtiles";
+volatile bool s_outWant = false, s_outErr = false;
+bool s_outdoor = false;                    // the overlay file is open (render task)
+uint32_t s_reliefMs = 0, s_contourMs = 0, s_trailMs = 0;
+constexpr uint16_t C_CONTOUR = rgb(86, 75, 56), C_CONTOUR_IDX = rgb(140, 114, 74), C_CONTOUR_LBL = rgb(240, 208, 150), C_STREAM = rgb(47, 110, 165),
+                   C_TRACK = rgb(100, 104, 98), C_MARK = rgb(240, 244, 247);
+enum Spot : uint8_t { S_NONE, S_SPRING, S_VIEW, S_CAVE, S_RUINS, S_PEAK, S_FALL, S_TAP, S_CAMP, S_COUNT };
+constexpr uint16_t SPOT_COL[S_COUNT] = { 0, rgb(77, 163, 255), rgb(255, 184, 77), rgb(190, 170, 150), rgb(200, 170, 130), rgb(230, 230, 230),
+                                         rgb(77, 163, 255), rgb(77, 163, 255), rgb(184, 243, 74) };
+// trail markings: white - colour - white, as painted on the rocks
+constexpr uint16_t TRAIL_COL[] = { 0, rgb(229, 72, 61), rgb(58, 120, 235), rgb(47, 168, 79), rgb(28, 34, 40), rgb(255, 150, 50), rgb(160, 90, 220), rgb(240, 210, 60) };
+
 bool strEq(const uint8_t *s, size_t n, const char *lit) { return strlen(lit) == n && memcmp(s, lit, n) == 0; }
 
 // ---- kind tables -----------------------------------------------------------------------------------
@@ -161,6 +176,20 @@ uint8_t placeKind(const uint8_t *s, size_t n) {
   if (strEq(s, n, "locality")) return 1;
   if (strEq(s, n, "neighbourhood") || strEq(s, n, "suburb") || strEq(s, n, "quarter")) return 2;
   return 0;
+}
+
+uint8_t contourKind(const uint8_t *s, size_t n) { return strEq(s, n, "index") ? 2 : 1; }
+uint8_t oneOf(const uint8_t *s, size_t n, const char *const *names, int count) {     // 1 .. count, 0 = none of them
+  for (int i = 0; i < count; i++) if (strEq(s, n, names[i])) return (uint8_t)(i + 1);
+  return 0;
+}
+uint8_t trailKind(const uint8_t *s, size_t n) {
+  static const char *const names[] = { "red", "blue", "green", "black", "orange", "purple", "yellow" };
+  return oneOf(s, n, names, 7);
+}
+uint8_t spotKind(const uint8_t *s, size_t n) {
+  static const char *const names[] = { "spring", "view", "cave", "ruins", "peak", "fall", "tap", "camp" };
+  return oneOf(s, n, names, 8);
 }
 
 // ---- tile indexing ---------------------------------------------------------------------------------
@@ -233,7 +262,7 @@ void indexLayer(const uint8_t *b, size_t start, size_t end, LayerIdx &out, uint8
 }
 
 void freeTile(Tile &t) {
-  for (LayerIdx *l : { &t.earth, &t.landuse, &t.landcover, &t.water, &t.buildings, &t.roads, &t.places }) {
+  for (LayerIdx *l : { &t.earth, &t.landuse, &t.landcover, &t.water, &t.buildings, &t.roads, &t.places, &t.contours, &t.trails, &t.spots }) {
     if (l->f) heap_caps_free(l->f);
     if (l->vals) heap_caps_free(l->vals);
     *l = LayerIdx();
@@ -245,7 +274,7 @@ bool indexTile(Tile &t);
 
 size_t tileBytes(const Tile &t) {
   size_t n = t.buf.cap;
-  for (const LayerIdx *l : { &t.earth, &t.landuse, &t.landcover, &t.water, &t.buildings, &t.roads, &t.places })
+  for (const LayerIdx *l : { &t.earth, &t.landuse, &t.landcover, &t.water, &t.buildings, &t.roads, &t.places, &t.contours, &t.trails, &t.spots })
     n += l->n * sizeof(Feat) + l->nVals * 2 * sizeof(uint32_t);
   return n;
 }
@@ -328,9 +357,15 @@ bool indexTile(Tile &t) {
   while (i < n) {
     const uint64_t k = rdVar(b, i, n);
     const int f = (int)(k >> 3), w = (int)(k & 7);
-    if (f != 3 || w != 2) { if (!skipField(b, i, n, w)) return false; continue; }
+    if ((f != 3 && f != 15) || w != 2) { if (!skipField(b, i, n, w)) return false; continue; }
     const size_t l = rdVar(b, i, n);
     if (i + l > n) return false;
+    if (f == 15) {                                     // hill shading: size, then the samples
+      const int side = l ? b[i] : 0;
+      if (side >= 2 && l == (size_t)side * side + 1) { t.relief = (uint32_t)i + 1; t.reliefN = side; }
+      i += l;
+      continue;
+    }
     // layer name = field 1
     size_t p = i;
     const size_t le = i + l;
@@ -349,6 +384,9 @@ bool indexTile(Tile &t) {
       else if (s_wantBuildings && strEq(name, nameLen, "buildings")) indexLayer(b, i, le, t.buildings, nullptr);
       else if (strEq(name, nameLen, "roads")) indexLayer(b, i, le, t.roads, roadKind, true);
       else if (strEq(name, nameLen, "places")) indexLayer(b, i, le, t.places, placeKind, true);
+      else if (strEq(name, nameLen, "contours")) indexLayer(b, i, le, t.contours, contourKind, true);
+      else if (strEq(name, nameLen, "trails")) indexLayer(b, i, le, t.trails, trailKind);
+      else if (strEq(name, nameLen, "spots")) indexLayer(b, i, le, t.spots, spotKind, true);
     }
     i = le;
   }
@@ -563,7 +601,7 @@ void drawPolys(const Tile &t, const LayerIdx &L, const View &v, int pass) {
   }
 }
 
-void drawWaterLines(const Tile &t, const View &v, float sc) {
+void drawWaterLines(const Tile &t, const View &v, float sc, uint16_t c) {
   for (uint32_t q = 0; q < t.water.n; q++) {
     const Feat &f = t.water.f[q];
     if (f.type != 2) continue;
@@ -571,14 +609,14 @@ void drawWaterLines(const Tile &t, const View &v, float sc) {
     float x0, y0, x1, y1;
     const int np = decodeGeom(t, f, v, nR, x0, y0, x1, y1);
     if (np < 2 || !visible(x0, y0, x1, y1, 4)) continue;
-    for (int r = 0; r < nR; r++) thickLine(s_ring[r], r + 1 < nR ? s_ring[r + 1] : np, 2.0f * sc, C_WATER);
+    for (int r = 0; r < nR; r++) thickLine(s_ring[r], r + 1 < nR ? s_ring[r + 1] : np, 2.0f * sc, c);
   }
 }
 
 void drawRoads(const Tile &t, const View &v, int kind, bool casing, float sc) {
   float wd = ROAD_W[kind] * sc;
   if (casing) wd += 2.5f;
-  const uint16_t c = casing ? C_CASE : ROAD_COL[kind];
+  const uint16_t c = casing ? C_CASE : (s_outdoor && kind == R_PATH) ? C_TRACK : ROAD_COL[kind];
   for (uint32_t q = 0; q < t.roads.n && !aborted(); q++) {
     featTick();
     const Feat &f = t.roads.f[q];
@@ -603,6 +641,7 @@ float (*s_namePos)[2] = nullptr;
 int s_nName = 0;
 
 constexpr uint16_t LBL_TEXT = rgb(200, 210, 220), LBL_HALO = C_CASE;
+uint16_t s_lblCol = LBL_TEXT;                // colour of the labels being drawn
 
 uint32_t hashBytes(const uint8_t *s, size_t n) {
   uint32_t h = 2166136261u;
@@ -668,7 +707,7 @@ void drawRun(const MapFont &f, const MapText::Run &run, float cx, float cy, floa
   }
   pen = 0;
   for (int i = 0; i < run.n; i++) {
-    blitGlyph(f, *run.g[i], ox + tx * pen, oy + ty * pen, tx, ty, LBL_TEXT, 256);
+    blitGlyph(f, *run.g[i], ox + tx * pen, oy + ty * pen, tx, ty, s_lblCol, 256);
     pen += run.g[i]->adv;
   }
 }
@@ -803,6 +842,64 @@ void drawPin(float x, float y, const MapRender::Pin &p) {
   if (s_nBox < MAX_BOX) { memcpy(s_box[s_nBox], pinBox, sizeof(pinBox)); s_nBox++; }
 }
 
+// Springs, view points, caves, ruins, peaks: a coloured dot (a peak: a triangle) with the name above it
+void drawSpots(const Tile &t, const View &v, float zoom) {
+  MapText::Run run;
+  uint32_t hash;
+  const float r = zoom >= 15.0f ? 9.0f : 7.5f;
+  for (uint32_t q = 0; q < t.spots.n && s_nBox < MAX_BOX && !aborted(); q++) {
+    featTick();
+    const Feat &f = t.spots.f[q];
+    if (f.type != 1 || !f.kind) continue;
+    int nR;
+    float x0, y0, x1, y1;
+    if (decodeGeom(t, f, v, nR, x0, y0, x1, y1) < 1) continue;
+    const float x = s_sx[0], y = s_sy[0];
+    const float dot[4] = { x - r - 2, y - r - 2, x + r + 2, y + r + 2 };
+    if (!boxFree(dot)) continue;
+    if (f.kind == S_PEAK) {
+      const float ox[3] = { x, x + r + 4, x - r - 4 }, oy[3] = { y - r - 4, y + r + 1, y + r + 1 };
+      const float px[3] = { x, x + r, x - r }, py[3] = { y - r, y + r - 1, y + r - 1 };
+      fillConvex(ox, oy, 3, C_CASE);
+      fillConvex(px, py, 3, SPOT_COL[f.kind]);
+    } else {
+      disc(x, y, r + 2.5f, C_CASE);
+      disc(x, y, r, SPOT_COL[f.kind]);
+      disc(x, y, r * 0.35f, C_CASE);
+    }
+    memcpy(s_box[s_nBox++], dot, sizeof(dot));
+    if (!featureText(t, t.spots, f, MAPFONT_SMALL, run, hash)) continue;
+    float box[4];
+    const float ly = y - r - 12;
+    labelBox(MAPFONT_SMALL, run.width, x, ly, 1, 0, box);
+    box[3] = fminf(box[3], dot[1]);
+    if (!boxFree(box) || nameNear(hash, x, ly, 300)) continue;
+    drawRun(MAPFONT_SMALL, run, x, ly, 1, 0);
+    remember(box, hash, x, ly);
+  }
+}
+
+// Heights along the index contour lines, last: they take the room that is left
+void drawHeights(const View *views, int nt) {
+  MapText::Run run;
+  uint32_t hash;
+  s_lblCol = C_CONTOUR_LBL;
+  for (int i = 0; i < nt; i++) {
+    const Tile &t = *s_use[i];
+    for (uint32_t q = 0; q < t.contours.n && s_nBox < MAX_BOX && !aborted(); q++) {
+      featTick();
+      const Feat &f = t.contours.f[q];
+      if (f.type != 2 || f.kind != 2 || !featureText(t, t.contours, f, MAPFONT_SMALL, run, hash)) continue;
+      int nR;
+      float x0, y0, x1, y1;
+      const int np = decodeGeom(t, f, views[i], nR, x0, y0, x1, y1);
+      if (np < 2 || !visible(x0, y0, x1, y1, 0)) continue;
+      for (int r = 0; r < nR; r++) if (labelOnLine(MAPFONT_SMALL, run, hash, s_ring[r], r + 1 < nR ? s_ring[r + 1] : np)) break;
+    }
+  }
+  s_lblCol = LBL_TEXT;
+}
+
 void drawLabels(float zoom, const View *views, int nt) {
   MapText::Run run;
   uint32_t hash;
@@ -827,6 +924,8 @@ void drawLabels(float zoom, const View *views, int nt) {
       remember(box, hash, s_sx[0], s_sy[0]);
     }
   }
+  if (s_outdoor && zoom >= 13.0f)                                                  // springs, view points ...: before the streets
+    for (int i = 0; i < nt; i++) drawSpots(*s_use[i], views[i], zoom);
   const int minKind = zoom < 14.5f ? R_MAJOR : (zoom < 15.5f ? R_MEDIUM : R_MINOR);
   for (int pass = 0; pass < 2; pass++) {                                          // bigger roads first
     for (int i = 0; i < nt; i++) {
@@ -848,7 +947,117 @@ void drawLabels(float zoom, const View *views, int nt) {
   }
 }
 
+// Hill shading: brightens / darkens what is drawn so far, with the samples of the tile interpolated. The colours are
+// dark, where RGB565 has only a few steps: an ordered 4 x 4 dither hides them.
+void drawRelief(const Tile &t, const View &v) {
+  if (!t.relief) return;
+  static const uint8_t BAYER[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+  const uint8_t *g = t.buf.p + t.relief;
+  const int n = t.reliefN;
+  const float N = (float)(n - 1), det = v.m00 * v.m11 - v.m01 * v.m10, k = N / 4096.0f / det;
+  const float ux = v.m11 * k, uy = -v.m01 * k, vx = -v.m10 * k, vy = v.m00 * k;      // pixel -> sample
+  float y0 = 1e9f, y1 = -1e9f;
+  for (int c = 0; c < 4; c++) {
+    const float y = v.ay + (c & 1 ? 4096 * v.m10 : 0) + (c & 2 ? 4096 * v.m11 : 0);
+    y0 = fminf(y0, y); y1 = fmaxf(y1, y);
+  }
+  for (int y = max(0, (int)floorf(y0)); y <= min(H - 1, (int)ceilf(y1)) && !aborted(); y++) {
+    const float dy = y + 0.5f - v.ay, u0 = (0.5f - v.ax) * ux + dy * uy, w0 = (0.5f - v.ax) * vx + dy * vy;   // at x = 0
+    float lo = 0, hi = (float)W;                                                       // pixels with 0 <= u, w < N
+    auto clip = [&](float a, float d) {
+      if (fabsf(d) < 1e-9f) { if (a < 0 || a >= N) hi = -1; return; }
+      const float p = -a / d, q = (N - a) / d;
+      lo = fmaxf(lo, fminf(p, q)); hi = fminf(hi, fmaxf(p, q));
+    };
+    clip(u0, ux);
+    clip(w0, vx);
+    const int xa = (int)ceilf(lo), xb = min(W, (int)ceilf(hi));
+    if (xb <= xa) continue;
+    int32_t u = (int32_t)((u0 + xa * ux) * 65536.0f), w = (int32_t)((w0 + xa * vx) * 65536.0f);
+    const int32_t du = (int32_t)(ux * 65536.0f), dw = (int32_t)(vx * 65536.0f), top = (n - 1) * 65536 - 1;
+    uint16_t *p = s_cv + y * W + xa;
+    const uint8_t *by = BAYER[y & 3];
+    for (int x = xa; x < xb; x++, p++, u += du, w += dw) {
+      const int32_t uu = u < 0 ? 0 : u > top ? top : u, ww = w < 0 ? 0 : w > top ? top : w;
+      const int fu = (uu >> 8) & 255, fw = (ww >> 8) & 255;
+      const uint8_t *s = g + (ww >> 16) * n + (uu >> 16);
+      const int a = s[0] * (256 - fu) + s[1] * fu, b = s[n] * (256 - fu) + s[n + 1] * fu;
+      const int l = ((a * (256 - fw) + b * fw) >> 14) - 512;                          // light, in quarters: 0 = flat
+      if (l == 0) continue;
+      const int d = l > 0 ? (l * 36) >> 8 : (l * 18) >> 8, dt = by[x & 3];             // sunny side stronger than the shadow
+      const int c = *p;
+      int r = ((c >> 11) << 3) + d + (dt >> 1), gr = (((c >> 5) & 63) << 2) + d + (dt >> 2), bl = ((c & 31) << 3) + d + (dt >> 1);
+      r = r < 0 ? 0 : r > 255 ? 255 : r; gr = gr < 0 ? 0 : gr > 255 ? 255 : gr; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+      *p = (uint16_t)(((r & 0xF8) << 8) | ((gr & 0xFC) << 3) | (bl >> 3));
+    }
+    throttle(xb - xa);
+  }
+}
+
+// Thin smooth line (contours): per column / row the part of each pixel the line covers
+void thinLine(int a, int z, float wd, uint16_t c) {
+  for (int i = a; i < z - 1; i++) {
+    float x0 = s_sx[i], y0 = s_sy[i], x1 = s_sx[i + 1], y1 = s_sy[i + 1];
+    if ((x0 < -2 && x1 < -2) || (x0 > W + 2 && x1 > W + 2) || (y0 < -2 && y1 < -2) || (y0 > H + 2 && y1 > H + 2)) continue;
+    const bool steep = fabsf(y1 - y0) > fabsf(x1 - x0);
+    if (steep) { float s = x0; x0 = y0; y0 = s; s = x1; x1 = y1; y1 = s; }
+    if (x0 > x1) { float s = x0; x0 = x1; x1 = s; s = y0; y0 = y1; y1 = s; }
+    if (x1 - x0 < 1e-4f) continue;
+    const float m = (y1 - y0) / (x1 - x0), hw = wd * 0.5f * sqrtf(1 + m * m);
+    const int LA = steep ? H : W, LB = steep ? W : H;
+    const int pa = max(0, (int)ceilf(x0 - 0.5f)), pb = min(LA, (int)ceilf(x1 - 0.5f));
+    float yc = y0 + (pa + 0.5f - x0) * m;
+    for (int q = pa; q < pb; q++, yc += m) {
+      const float lo = yc - hw, hi = yc + hw;
+      for (int j = max(0, (int)floorf(lo)); j < min(LB, (int)ceilf(hi)); j++) {
+        const float cov = fminf(hi, j + 1.0f) - fmaxf(lo, (float)j);
+        uint16_t *p = steep ? s_cv + q * W + j : s_cv + j * W + q;
+        *p = mix565(*p, c, (int)(cov * 256.0f));
+      }
+    }
+    if (pb > pa) throttle((pb - pa) * 3);
+  }
+}
+
+void drawContours(const Tile &t, const View &v) {
+  for (uint32_t q = 0; q < t.contours.n && !aborted(); q++) {
+    featTick();
+    const Feat &f = t.contours.f[q];
+    if (f.type != 2) continue;
+    int nR;
+    float x0, y0, x1, y1;
+    const int np = decodeGeom(t, f, v, nR, x0, y0, x1, y1);
+    if (np < 2 || !visible(x0, y0, x1, y1, 2)) continue;
+    for (int r = 0; r < nR; r++) thinLine(s_ring[r], r + 1 < nR ? s_ring[r + 1] : np, f.kind == 2 ? 1.9f : 1.1f, f.kind == 2 ? C_CONTOUR_IDX : C_CONTOUR);
+  }
+}
+
+void drawTrails(const Tile &t, const View &v, int pass, float sc) {                    // pass 0: dark edge, 1: white, 2: the colour
+  static const float WIDTH[3] = { 8.5f, 6.2f, 3.0f };
+  const float wd = WIDTH[pass] * fmaxf(sc, 0.75f);
+  for (uint32_t q = 0; q < t.trails.n && !aborted(); q++) {
+    featTick();
+    const Feat &f = t.trails.f[q];
+    if (f.type != 2 || !f.kind) continue;
+    int nR;
+    float x0, y0, x1, y1;
+    const int np = decodeGeom(t, f, v, nR, x0, y0, x1, y1);
+    if (np < 2 || !visible(x0, y0, x1, y1, wd)) continue;
+    for (int r = 0; r < nR; r++) thickLine(s_ring[r], r + 1 < nR ? s_ring[r + 1] : np, wd, pass == 0 ? C_CASE : pass == 1 ? C_MARK : TRAIL_COL[f.kind]);
+  }
+}
+
+// Opens / closes the outdoor file when that was asked for (render task, between frames): the cached tiles are of the other map
+void applyOutdoor() {
+  if (s_outWant == s_outdoor || (s_outWant && s_outErr)) return;
+  for (int i = 0; i < CACHE_N; i++) dropSlot(s_cache[i]);
+  s_outdoor = s_outWant && MapTiles::openOverlay(OUTDOOR_FILE);
+  if (s_outWant && !s_outdoor) s_outErr = true;
+  if (!s_outWant) MapTiles::openOverlay(nullptr);
+}
+
 bool renderFrame(const MapRender::Req &rq) {
+  applyOutdoor();
   const float zoom = constrain(rq.zoom, ZMIN, ZMAX);
   const int tz = tzFor(zoom);
   const float scale = 256.0f * powf(2.0f, zoom - tz);               // pixels per tile
@@ -909,15 +1118,35 @@ bool renderFrame(const MapRender::Req &rq) {
 
   for (int i = 0; i < nt; i++) drawPolys((*s_use[i]), (*s_use[i]).earth, view((*s_use[i])), 0);
   for (int i = 0; i < nt; i++) { drawPolys((*s_use[i]), (*s_use[i]).landcover, view((*s_use[i])), 1); drawPolys((*s_use[i]), (*s_use[i]).landuse, view((*s_use[i])), 1); }
-  for (int i = 0; i < nt; i++) { drawPolys((*s_use[i]), (*s_use[i]).water, view((*s_use[i])), 2); drawWaterLines((*s_use[i]), view((*s_use[i])), sc); }
+  for (int i = 0; i < nt; i++) { drawPolys((*s_use[i]), (*s_use[i]).water, view((*s_use[i])), 2); if (!s_outdoor) drawWaterLines((*s_use[i]), view((*s_use[i])), sc, C_WATER); }
+  s_reliefMs = s_contourMs = s_trailMs = 0;
+  if (s_outdoor) {
+    const uint32_t t0 = millis();
+    for (int i = 0; i < nt; i++) { drawRelief(*s_use[i], view(*s_use[i])); if (aborted()) { endFrame(); return false; } }
+    for (int i = 0; i < nt; i++) drawWaterLines(*s_use[i], view(*s_use[i]), sc, C_STREAM);
+    s_reliefMs = millis() - t0;
+  }
   vTaskDelay(1);
   if (aborted()) { endFrame(); return false; }
   if (zoom >= 15.0f) for (int i = 0; i < nt; i++) drawPolys((*s_use[i]), (*s_use[i]).buildings, view((*s_use[i])), 3);
   vTaskDelay(1);
+  if (s_outdoor) {
+    const uint32_t t0 = millis();
+    for (int i = 0; i < nt; i++) drawContours(*s_use[i], view(*s_use[i]));
+    s_contourMs = millis() - t0;
+    vTaskDelay(1);
+  }
   for (int ki = 0; ki < R_COUNT; ki++) {
     const int kind = ROAD_ORDER[ki];
     for (int casing = 1; casing >= 0; casing--)
       for (int i = 0; i < nt; i++) drawRoads((*s_use[i]), view((*s_use[i])), kind, casing, sc);
+    vTaskDelay(1);
+    if (aborted()) { endFrame(); return false; }
+  }
+  if (s_outdoor) {
+    const uint32_t t0 = millis();
+    for (int pass = 0; pass < 3; pass++) for (int i = 0; i < nt; i++) drawTrails(*s_use[i], view(*s_use[i]), pass, sc);
+    s_trailMs = millis() - t0;
     vTaskDelay(1);
     if (aborted()) { endFrame(); return false; }
   }
@@ -963,6 +1192,7 @@ bool renderFrame(const MapRender::Req &rq) {
         drawPin(pw + wx * cs - wy * sn, ph + wx * sn + wy * cs, p);
       }
     drawLabels(zoom, views, nt);
+    if (s_outdoor) drawHeights(views, nt);
     s_labelMs = millis() - tl;
     s_labels = s_nBox;
   }
@@ -972,6 +1202,7 @@ bool renderFrame(const MapRender::Req &rq) {
 }
 
 void task(void *) {
+  s_outdoor = false;
   // MapTiles::open() and the inflate in MapTiles::get() need a big stack (the ROM decompressor keeps ~11 KB on it)
   s_mapOk = MapTiles::open(s_path);
   if (!s_mapOk) s_err = MapTiles::lastError();
@@ -1095,8 +1326,11 @@ bool MapRender::poll(const uint16_t **frame, Req *rendered) {
 MapRender::Status MapRender::status() {
   return { s_busy || s_haveWant, s_mapOk, s_err, s_lastMs, s_lastTiles, s_frames,
            s_task ? (uint32_t)uxTaskGetStackHighWaterMark(s_task) : 0, s_labelMs, s_labels, s_tilesMs, s_clearMs, s_sleeps,
-           s_cache ? (uint32_t)(cacheBytes() >> 10) : 0, s_hits, s_misses, s_lastMisses };
+           s_cache ? (uint32_t)(cacheBytes() >> 10) : 0, s_hits, s_misses, s_lastMisses, s_reliefMs, s_contourMs, s_trailMs };
 }
+
+void MapRender::setOutdoor(bool on) { s_outErr = false; s_outWant = on; }
+bool MapRender::outdoorError() { return s_outWant && s_outErr; }
 
 void MapRender::setYield(bool on) { s_yield = on; }
 

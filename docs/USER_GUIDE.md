@@ -14,7 +14,7 @@ The screen is used in portrait. Swipe left / right on Home for its second page; 
 
 | App | What it does |
 |---|---|
-| **Map** | Where you are, recording, guidance and finished trips. **+ / −** zoom, the red and white needle switches between north up and your direction of travel up, drag to look around and tap the round target button to come back. Hold a point to go there or save it. |
+| **Map** | Where you are, recording, guidance and finished trips. **+ / −** zoom, the red and white needle switches between north up and your direction of travel up, drag to look around and tap the round target button to come back. The **mountain** button switches between the street map and the outdoor map (green = outdoor). Hold a point to go there or save it. |
 | **Saved** | *Trips*: totals, and a card with the drawn route for every trip. *Places*: *Save where I am*, and your places, nearest first. Both open on the map. |
 | **Compass** | *Compass*: heading while you are moving (from the GPS course — there is no magnetic sensor, so it needs movement, about 3 km/h); your direction of travel is always up. *Satellites*: how many are used, one bar per satellite (green = used), accuracy, altitude and coordinates. |
 | **Connect** | *iPhone*: a QR code that opens the NAV-1 web page, and the switches for the hotspot and Bluetooth. *Wi-Fi*: on / off, the network in use (tap it to forget it), the others (tap one to connect). |
@@ -64,6 +64,21 @@ The map is a single file, `/maps/<name>.pmtiles`, made on a PC:
 ```
 
 The street map comes from a Protomaps basemap build (OpenStreetMap data, zoom 0–15; Israel is ≈ 185 MB, a small country a few tens of MB). The Map app on the device reads `/maps/israel.pmtiles` — to use another region, name the file accordingly or change `MAP_FILE` in `firmware/src/apps/MapApp.cpp`. Without the file the app says "The map is not on the SD card". The map shows roads, water, parks, buildings and land use, with **street and place names** (Hebrew, and Latin where there is no Hebrew name; names in other scripts are left out). Street names follow the road, place names are horizontal; zoomed out you see only the bigger roads' names.
+
+### Outdoor map
+
+A second file, `/maps/outdoor.pmtiles`, adds what a hike needs: hill shading, contour lines (every 10 m when zoomed in) with their heights, marked trails in their colours, streams, springs, view points, caves, ruins, peaks, waterfalls, drinking water and camp sites. Build the street map first, then:
+
+```powershell
+python -m pip install numpy scipy shapely contourpy
+python tools\scripts\outdoor.py                                # all of Israel: 357 MB, a few minutes
+python tools\scripts\outdoor.py "34.70,30.50,35.05,30.75"      # or one area: west,south,east,north
+copy build\maps\outdoor.pmtiles G:\maps\
+```
+
+The mountain button on the map turns it on, and NAV-1 remembers the choice. Where the file has nothing, the street map is shown. The outdoor map stays bright without a GPS fix, for planning at home. The phone page keeps the street map.
+
+Trails and points come from OpenStreetMap: one may be missing or out of date, and the markings on the ground decide. The heights (Copernicus, 30 m) are of the surface, so in towns and woods the lines include roofs and trees. Run the script again for fresh data (delete `build\outdoor\osm_*.json` first).
 
 ## Customising from the SD card
 

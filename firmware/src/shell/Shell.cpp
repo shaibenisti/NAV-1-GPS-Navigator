@@ -668,6 +668,7 @@ void handleLine(const char *cmd) {
                   (unsigned)(m.lastMs > m.clearMs + m.tilesMs + m.labelMs ? m.lastMs - m.clearMs - m.tilesMs - m.labelMs : 0), (unsigned)m.labelMs, (unsigned)m.sleeps,
                   (unsigned)(t.readUsSum / 1000), (unsigned)(t.inflateUsSum / 1000), (unsigned)(t.dirUsSum / 1000),
                   (unsigned)m.cacheKB, (unsigned)m.cacheHits, (unsigned)m.cacheMisses);
+    if (m.reliefMs || m.contourMs || m.trailMs) Serial.printf("[MAP] outdoor: relief %u ms, contours %u ms, trails %u ms\n", (unsigned)m.reliefMs, (unsigned)m.contourMs, (unsigned)m.trailMs);
   } else if (strcmp(cmd, "races") == 0) {
     Serial.printf("[FL] vsync races since boot: %u (handled)\n", (unsigned)Health::totals().vsyncRaces);
   } else if (strncmp(cmd, "pulse ", 6) == 0) {
